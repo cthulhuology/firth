@@ -194,22 +194,3 @@
 : resolve r> 'c over - swap imm32! ; immediate
 : offset 'c ' - ; immediate 
 
-
-\ source segment
-create src-buffer $1000 allot src-buffer to 'source
-
-\ dictionary segment
-create lex-buffer $1000 allot lex-buffer to 'lexicon
-
-\ data segment
-create data-buffer  $1000 allot data-buffer to 'data 
-
-create code-buffer  $1000 allot
-: reset code-buffer $1000 erase code-buffer to 'code  0 to 'c ;
-: >bin 
-	s" bin" r/w bin create-file throw >R
-	code-buffer 'c r@ write-file throw
-	r> close-file throw ;
-: db code-buffer $10 dump >bin ;
-
-

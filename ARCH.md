@@ -99,18 +99,23 @@ RP0        resturn stack base poitner       +48
 #SOURCE    source segment size              +128
 'SOURCE    source segment pointer           +136
 >SOURCE    source offset                    +144
-'LAST      compiling word offest            +152
+>LAST      compiling word offest            +152
 #TIB       length of input buffer           +160
 'TIB       address of input buffer          +168
->IN        offset in input buffer           +186
-#IN        length of parsed word            +174
-IN>        offset of parsed word            +182
-#LINE      line number                      +190
-'LINE      address of line                  +198
-#SCRATCH   size of scratch buffer           +206
-'SCRATCH   address of scratch buffer        +214
-'MAIN      xt to execute on startup         +222
-
+>IN        offset in input buffer           +176
+#IN        length of parsed word            +184
+IN>        offset of parsed word            +192
+#LINE      line number                      +200
+'LINE      address of line                  +208
+#SCRATCH   size of scratch buffer           +216
+'SCRATCH   address of scratch buffer        +224
+'MAIN      xt to execute on startup         +232
+>ACCEPT    xt to accept input               +240
+>LOOKUP    xt to find a word                +248
+>NUMBER    xt to conver a word to literal   +256
+>COMPILE,  xt to compile an xt              +264
+>EXECUTE,  xt to comile a scratch call      +272
+>ERROR     xt to compile quit on error      +280
 ```
 
 ### Dictionary
