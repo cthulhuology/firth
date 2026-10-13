@@ -36,17 +36,17 @@ asm.f   -- forth x86_64 assembler (requires only 29 words)
 ```
 ### Register Allocations
 
-rax - tos, arg0
+rax - tos, syscall 
 rbx - org, reserved         <-- set via org, during startup
-rcx - count, arg4
-rdx - tmp, arg3
+rcx - count, 
+rdx - tmp, sys_arg3
 rsp - return stack pointer  <-- processor native return stack
 rbp - data stack pointer    <-- [rbp-8] is next on stack, rbp points at free data stack
-rsi - src, arg2
-rdi - dst, arg1
-r8  - scratch
-r9  - scratch
-r10 - scratch
+rsi - src, sys_arg2
+rdi - dst, sys_arg1
+r8  - scratch, sys_arg5
+r9  - scratch, sys_arg6
+r10 - scratch, sys_arg4
 r11 - scratch
 r12 - 'code, reserved       <-- initial value from 'CODE #CODE +
 r13 - 'data, reserved       <-- initial value from 'DATA #DATA +
