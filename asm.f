@@ -9,16 +9,16 @@
 0 value 'c
 0 value 'code	
 
-: ,code ( c -- ) 'c 'code + c! 'c 1 + to 'c ;
+: ,c ( c -- ) 'c 'code + c! 'c 1 + to 'c ;
 
-: imm8, ,code ;
+: imm8, ,c ;
 
-: imm16, dup $ff & ,code 8 rshift ,code ;
+: imm16, dup $ff & ,c 8 rshift ,c ;
 
-: imm32, dup $ff & ,code
-	8 rshift dup $ff & ,code
-	8 rshift dup $ff & ,code
-	8 rshift $ff & ,code ;
+: imm32, dup $ff & ,c
+	8 rshift dup $ff & ,c
+	8 rshift dup $ff & ,c
+	8 rshift $ff & ,c ;
 
 : imm32! ( n a -- ) L! ;
 
@@ -43,7 +43,7 @@
 : .r! rex 4 | to rex ;
 : .b? dup 8 & if .b! then ;
 : .r? over 8 & if .r! then ;		\ check if dest is a register
-: rex, $40 rex | ,code 0 to rex ; 	\ we're always wide for now
+: rex, $40 rex | ,c 0 to rex ; 	\ we're always wide for now
 
 : r15 $f ;
 : r14 $e ;
@@ -76,7 +76,7 @@
 : rr? over $80 & over $80 & | ~ ;
 
 : .sib! $24 to sib ;
-: sib? sib if sib ,code then 0 to sib ;
+: sib? sib if sib ,c then 0 to sib ;
 
 : [rax] ( offset -- rm ) imm? rax mem ;
 : [rcx] ( offset -- rm ) imm? rcx mem ;
@@ -98,7 +98,7 @@
 : rm  7 & ;
 : reg rm 3 lshift ;
 : modr/m ( rm reg -- ) 
-	reg swap rm | modb | ,code
+	reg swap rm | modb | ,c
 	sib?
 	imm8? if disp imm8, then
 	imm32? if disp imm32, then 
@@ -107,26 +107,26 @@
 \ Register call.  The original left modb at 00, which encodes call [reg].
 : call, ( reg -- )
 	0 to rex dup 8 & if .b! rex, then
-	$ff ,code mod11 2 modr/m ;
+	$ff ,c mod11 2 modr/m ;
 
 : #call, ( imm32 - ) $e8 imm32, ;
 : #jmp,  ( imm32 - ) $e9 imm32, ;
 
-: #js,  ( imm32 - ) $0f ,code $88 ,code imm32, ;
-: #jns, ( imm32 - ) $0f ,code $89 ,code imm32, ;
-: #jz,  ( imm32 - ) $0f ,code $84 ,code imm32, ;
-: #jnz, ( imm32 - ) $0f ,code $85 ,code imm32, ;
-: #jge, ( imm32 - ) $0f ,code $8d ,code imm32, ;
-: #jg,  ( imm32 - ) $0f ,code $8f ,code imm32, ;
-: #jle, ( imm32 - ) $0f ,code $8e ,code imm32, ;
-: #jl,  ( imm32 - ) $0f ,code $8c ,code imm32, ;
+: #js,  ( imm32 - ) $0f ,c $88 ,c imm32, ;
+: #jns, ( imm32 - ) $0f ,c $89 ,c imm32, ;
+: #jz,  ( imm32 - ) $0f ,c $84 ,c imm32, ;
+: #jnz, ( imm32 - ) $0f ,c $85 ,c imm32, ;
+: #jge, ( imm32 - ) $0f ,c $8d ,c imm32, ;
+: #jg,  ( imm32 - ) $0f ,c $8f ,c imm32, ;
+: #jle, ( imm32 - ) $0f ,c $8e ,c imm32, ;
+: #jl,  ( imm32 - ) $0f ,c $8c ,c imm32, ;
 
 0 value op1 
 0 value op2
 : alu2  ( dst src op1 op2 -- )
 	to op2 to op1 .b? .r? .w! rex,
 	rr? if mod11 then
-	mem? if swap op1 else op2 then ,code
+	mem? if swap op1 else op2 then ,c
 	modr/m ;
 
 0 value op3
@@ -134,16 +134,16 @@
 	to op3 to op2 to op1 >r .b? .w! rex, r>
 	dup imm?
 	short? if op1 else op2 then
-	,code mod11 op3 modr/m ;
+	,c mod11 op3 modr/m ;
 
-: alu1 ( reg f -- ) to op1 to op2 .b? .w! rex, op2 ,code mod11 op1 modr/m ;
+: alu1 ( reg f -- ) to op1 to op2 .b? .w! rex, op2 ,c mod11 op1 modr/m ;
 
 : mov, ( dst src -- ) $8b $89 alu2 ;
 
 \ One 64-bit immediate, and REX.B when the register is r8-r15.
 : #mov, ( reg n -- )
-	>r 0 to rex .b? .w! rex, rm $B8 + ,code
-	r> 8 0 do dup $ff & ,code 8 rshift loop drop ;
+	>r 0 to rex .b? .w! rex, rm $B8 + ,c
+	r> 8 0 do dup $ff & ,c 8 rshift loop drop ;
 
 : add,  ( dst src -- )   3   1 alu2 ;
 : sub,  ( dst src -- ) $2b $29 alu2 ;
@@ -176,16 +176,17 @@
 : idiv, ( reg - ) $f7 7 alu1 ;
 
 : push, ( reg -- )
-	0 to rex dup 8 & if .b! rex, then rm $50 + ,code ;
+	0 to rex dup 8 & if .b! rex, then rm $50 + ,c ;
 : pop, ( reg -- )
-	0 to rex dup 8 & if .b! rex, then rm $58 + ,code ;
+	0 to rex dup 8 & if .b! rex, then rm $58 + ,c ;
 
-: #test, ( n reg - ) .w! rex, $f7 ,code mod11 0 modr/m imm32, ;
+: #test, ( n reg - ) .w! rex, $f7 ,c mod11 0 modr/m imm32, ;
 
-: nop,     ( - ) $90 ,code ;
-: ret,     ( - ) $c3 ,code ;
-: syscall, ( - ) $0f ,code $05 ,code ;
-: cqo,     ( - ) .w! rex, $99 ,code ;
+: nop,     ( - ) $90 ,c ;
+: ret,     ( - ) $c3 ,c ;
+: syscall, ( - ) $0f ,c $05 ,c ;
+: cqo,     ( - ) .w! rex, $99 ,c ;
+: org,     ( -- ) $48 ,c 8d ,c 05 ,c  $f9ffffff imm32, ;	\ lea rbx,[rip-7]
 
 \ TBD if these work
 \ jump patching
