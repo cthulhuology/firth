@@ -89,7 +89,7 @@ SP0        data stack back pointer          +32
 RP0        resturn stack base poitner       +48
 #CODE      size of code segment             +56
 'CODE      code segment pointer             +64
->CODE      code segement offset             +72
+>CODE      code segment offset              +72
 #DATA      size of data segment             +80
 'DATA      data segment poitner             +88
 >DATA      data segement offset             +96
@@ -109,13 +109,14 @@ IN>        offset of parsed word            +192
 'LINE      address of line                  +208
 #SCRATCH   size of scratch buffer           +216
 'SCRATCH   address of scratch buffer        +224
-'MAIN      xt to execute on startup         +232
->ACCEPT    xt to accept input               +240
->LOOKUP    xt to find a word                +248
->NUMBER    xt to conver a word to literal   +256
->COMPILE,  xt to compile an xt              +264
->EXECUTE,  xt to comile a scratch call      +272
->ERROR     xt to compile quit on error      +280
+>SCRATCH   scratch segment offset           +232
+'MAIN      xt to execute on startup         +240
+>ACCEPT    xt to accept input               +248
+>LOOKUP    xt to find a word                +256
+>NUMBER    xt to conver a word to literal   +264
+>COMPILE,  xt to compile an xt              +272
+>EXECUTE,  xt to comile a scratch call      +280
+>ERROR     xt to compile quit on error      +288
 ```
 
 ### Dictionary
@@ -127,7 +128,7 @@ The dictionary consists of 3 cells:
 | 0  |   4 | offset of word quit in source 'SOURCE 4 + |   <--- 'DICT
 | xt | len | offset of word in source                  |
 | ...                                                  |
-| xt | len | offset oflast word defined in source      |   <--- 'LAST
+| xt | len | offset oflast word defined in source      |   <--- >LAST
 | ... free dictionary                                  |   <--- r14   == 'DICT #DICT +
 |                                                      |   <--- 
 +------------------------------------------------------+   <--- 'SOURCE
@@ -153,6 +154,39 @@ def def
     r14 24 add,             \ advance r14 past end
     ret 
 end
+
+
+The entry point for the elf is a routine at the start of the code segment
+which looks up the value of the xt in 'MAIN in the header and then jumps to 
+the code segment relative xt address. The header value 'MAIN is modifable by 
+a word called 'program:'
+
+program: word
+
+which consumes the next work in the input and generates a new copy of the elf
+with the current dictionary and code segment (and initialized data segment,
+and sets the header value of 'MAIN in the new image to the xt associated with
+that word and names the resulting binary the same word, setting it mode 0755
+
+
+Stateless Compiler && JIT interpreter
+-------------------------------------
+
+Unlike traditional Forths, this system uses a scratch compilation technique for
+immediate words.  The word [ is an immedate word that redirects the code compilation
+pointer >CODE to a scratch region, (preserving the 'CODE offset in >SCRATCH for 
+future recovery) and returns to the main >ACCEPT input loop.  Compiling words then compile
+to the 'SCRATCH segment via the >CODE pointer as they normally wold and the routine
+pointed to by >COMPILE, writes to the 'SCRATCH + >CODE address.  Immediate words 
+encountered during this process are executed via a 'CODE + -xt jump, where as normal
+words are simply compiled via >COMPILE, as a call to the 'CODE + xt address.
+
+Whe the word ] is encountered, the value of >SCRATCH is restored to >CODE and >SCRATCH
+is zeroed, a final return instruction is compiled and the ] jumps to 'SCRATCH.  The
+compiled code in 'STRATCH is then executed.  This dual compilation strategy means that
+a lot of STATE aware words in traditional forths only have a single behavoir but
+by the same tokens, many words that only work in a colon definition context work 
+naturally in both contexts. 
 
 
 

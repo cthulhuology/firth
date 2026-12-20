@@ -42,7 +42,10 @@
 : .b! rex 1 | to rex ;
 : .r! rex 4 | to rex ;
 : .b? dup 8 & if .b! then ;
-: .r? over 8 & if .r! then ;		\ check if dest is a register
+\ REX.R extends the modrm reg field. A memory dest encodes the base in
+\ r/m, and [r8]-[r15] already set REX.B, so bit 3 of a memory operand
+\ must not also set REX.R. That bit is the base register, not the reg field.
+: .r? over dup $80 & if drop else 8 & if .r! then then ;
 : rex, $40 rex | ,c 0 to rex ; 	\ we're always wide for now
 
 : r15 $f ;
@@ -109,6 +112,10 @@
 	0 to rex dup 8 & if .b! rex, then
 	$ff ,c mod11 2 modr/m ;
 
+: jmp, ( reg -- )
+	0 to rex dup 8 & if .b! rex, then
+	$ff ,c mod11 4 modr/m ;
+
 : #call, ( imm32 - ) $e8 imm32, ;
 : #jmp,  ( imm32 - ) $e9 imm32, ;
 
@@ -124,7 +131,18 @@
 0 value op1 
 0 value op2
 : alu2  ( dst src op1 op2 -- )
-	to op2 to op1 .b? .r? .w! rex,
+	to op2 to op1
+	\ Register-register uses the op2 form, add r/m, reg. The reg field
+	\ is src (REX.R) and r/m is dst (REX.B). Memory keeps the other
+	\ assignment: [r8]-[r15] already set REX.B, and .b?/.r? match
+	\ mov reg, r/m.
+	dup $80 & over $80 & or if
+		.b? .r?
+	else
+		dup 8 & if .r! then
+		over 8 & if .b! then
+	then
+	.w! rex,
 	rr? if mod11 then
 	mem? if swap op1 else op2 then ,c
 	modr/m ;
@@ -166,10 +184,22 @@
 : #cmp, ( reg n -- ) $83 $81 7 #alu2 ;
 : lea, ( dst mem -- ) $8d $8d alu2 ;
 
+\ No REX.W. Byte and dword forms used by c! and l!.
+: alu2n ( dst src op1 op2 -- )
+	to op2 to op1 .b? .r? rex,
+	rr? if mod11 then
+	mem? if swap op1 else op2 then ,c
+	modr/m ;
+
+: movb, ( dst src -- ) $8a $88 alu2n ;
+: movl, ( dst src -- ) $8b $89 alu2n ;
+
 : inc,  ( reg - ) $ff 0 alu1 ;
 : dec,  ( reg - ) $ff 1 alu1 ;
 : not,  ( reg - ) $f7 2 alu1 ;
 : neg,  ( reg - ) $f7 3 alu1 ;
+: shl,  ( reg - ) $d3 4 alu1 ;		\ shl reg, cl
+: shr,  ( reg - ) $d3 5 alu1 ;		\ shr reg, cl
 : mul,  ( reg - ) $f7 4 alu1 ;
 : imul, ( reg - ) $f7 5 alu1 ;
 : div,  ( reg - ) $f7 6 alu1 ;
@@ -186,7 +216,7 @@
 : ret,     ( - ) $c3 ,c ;
 : syscall, ( - ) $0f ,c $05 ,c ;
 : cqo,     ( - ) .w! rex, $99 ,c ;
-: org,     ( -- ) $48 ,c 8d ,c 05 ,c  $f9ffffff imm32, ;	\ lea rbx,[rip-7]
+: org,     ( -- ) $48 ,c $8d ,c $05 ,c  $f9ffffff imm32, ;	\ lea rbx,[rip-7]
 
 \ TBD if these work
 \ jump patching

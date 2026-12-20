@@ -118,7 +118,7 @@ def def  ( "name" -- )
     8 [r14] rcx mov,        \ save #IN in dict
     rdx IN> [r13] mov,      \ load IN>
     16 [r14] rdx mov,       \ save IN> in dict
-    'LAST [r13] r14 mov,    \ update 'LAST to point at new entry
+    >LAST [r13] r14 mov,    \ update >LAST to point at new entry
     r14 24 add,             \ advance r14 past end
     ret, 
 

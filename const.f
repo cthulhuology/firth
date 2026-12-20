@@ -1,19 +1,19 @@
 \ constants.f
 
 \ offsets into data segment for system variables
-0  const LIBDL       \ libdl pointer
-8  const ARGC        \ command line arugment count
-16 const ARGV        \ command line argument vector
-24 const #DS         \ size of data stack
-32 const SP0         \ data stack back pointer
-40 const #RS         \ size of return stack
-48 const RP0         \ resturn stack base poitner
-56 const #CODE       \ size of code segment
-64 const 'CODE       \ code segment pointer
-72 const >CODE       \ code segement offset
-80 const #DATA       \ size of data segment
-88 const 'DATA       \ data segment poitner
-96 const >DATA       \ data segement offset
+0   const LIBDL      \ libdl pointer
+8   const ARGC       \ command line arugment count
+16  const ARGV       \ command line argument vector
+24  const #DS        \ size of data stack
+32  const SP0        \ data stack back pointer
+40  const #RS        \ size of return stack
+48  const RP0        \ resturn stack base poitner
+56  const #CODE      \ size of code segment
+64  const 'CODE      \ code segment pointer
+72  const >CODE      \ code segement offset
+80  const #DATA      \ size of data segment
+88  const 'DATA      \ data segment poitner
+96  const >DATA      \ data segement offset
 104 const #DICT      \ size of dictionary
 112 const 'DICT      \ dictionary segment pointer
 120 const >DICT      \ dictionary offset
@@ -30,13 +30,14 @@
 208 const 'LINE      \ address of line
 216 const #SCRATCH   \ size of scratch buffer
 224 const 'SCRATCH   \ address of scratch buffer
-232 const 'MAIN      \ xt to execute on start
-240 const >ACCEPT    \ xt to read new data
-248 const >LOOKUP    \ xt to find a word in dict
-256 const >NUMBER,   \ xt to convert a wrod to a number
-264 const >COMPILE,  \ xt to compile an xt
-272 const >EXECUTE,  \ xt to excute an xt
-280 const >ERROR     \ xt to compile a quit
+232 const >SCRATCH   \ offset into scratch
+240 const 'MAIN      \ xt to execute on start
+248 const >ACCEPT    \ xt to read new data
+256 const >LOOKUP    \ xt to find a word in dict
+264 const >NUMBER,   \ xt to convert a wrod to a number
+272 const >COMPILE,  \ xt to compile an xt
+280 const >EXECUTE,  \ xt to excute an xt
+288 const >ERROR     \ xt to compile a quit
 
 \ maximum value consts
 256  const |TIB|      \ max size of TIB in bytes
