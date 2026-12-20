@@ -1,6 +1,6 @@
 # The kernel
 
-`core.f` is the machine. `asm.f` is the assembler that machine is written in. `FIRTH.md` is the layout of the image and the rule for `[` and `]`. Bodies that are empty in `core.f` are filled in below from the way the loop already calls them. A word that parses a name runs while that name is still the next input. A word that only transforms `rax` runs as one of the five steps in `eval`.
+`core.f` is the machine. `asm.f` is the assembler that machine is written in. `FIRTH.md` is the layout of the image and the rule for `[` and `]`. Words are verbs and there are no nouns. A name is an xt, and the xt is code that runs. The bytes at that xt are the source of truth. The system reads them at runtime, and it will rewrite them in place. Bodies that are empty in `core.f` are filled in below from the way the loop already calls them. A word that parses a name runs while that name is still the next input. A word that only transforms `rax` runs as one of the five steps in `eval`.
 
 The source is postfix assembler. `dst src mov,` reads as `mov dst, src`. A memory source loads, a memory destination stores, because `mov,` selects opcode `$8b` or `$89` from the source operand. `reg imm #mov,`, `#add,`, and `#cmp,` are the immediate forms. `reg reg add,`, `cmp,`, and `xor,` are the register forms. `disp [reg]` is a memory operand. `call,` is a register call. `#call,` is `E8 rel32`. `ret,` is `C3`. `org,` is `lea rbx, [rip-7]`, so `rbx` becomes the address of that instruction. `offset name` is an immediate word in `asm.f`: it ticks `name` and leaves a displacement for a following `#call,`, `#jmp,`, or conditional branch. Those branches only reach a word that already has a `def`. `asm.f` spells the equal/zero branch `#jz,`. `quit` spells the same opcode `#je,`.
 
@@ -202,6 +202,8 @@ rax n #mov,
 
 A positive `rax` is an unknown token, the `#IN` bytes at `'TIB + IN>`. `error` transfers to `quit`. `quit` reloads the stacks and reads another line. The header gloss for `>ERROR` is that this step quits on error.
 
+That path reloads `rsp` and `rbp`. It does not repair a header the failing code already overwrote. The repair is a shadow of the header block: the same offsets at a second base, restored on `error` and on a caught signal, then `quit`. `error.md` is that design. The shadow is not a read or write barrier.
+
 ## Dictionary
 
 An entry is three cells, 24 bytes, and nothing else.
@@ -225,7 +227,7 @@ rdx IN> [r13] mov,
 r14 24 #add,
 ```
 
-There is no code field and no data field beside the xt. A data address exists only as a displacement inside the word's code.
+The entry is the xt of a verb, the length of its name, and the source offset of that name. The name does not denote a cell, a number, or an address.
 
 `def` parses, so it runs during the scan, while the name is the next input. The xt it stores is `r12`. Recording a code word therefore happens with `r12` on the code cursor. In the scanner that means the `]` action first (run whatever the line has already gathered, and aim `r12` at code), then the store above, then the `[` action, so the following lines are gathered in scratch and executed at the end of each line. Those lines are the body. They emit at the code cursor `def` just recorded. `def` leaves the mode to `[` and `]`. It emits no bytes of its own.
 
@@ -242,11 +244,17 @@ The instructions in `core.f` for `immediate` negate the `>LAST` cell itself and 
 
 Words that parse a name or move the cursor are marked this way, so `execute` runs them before the next token. That set is `def`, `:HEADER`, `immediate`, `constant`, `value`, `to`, `[`, `]`, `:`, and `;`. `immediate` is marked by storing its own xt negative. After that, the word `immediate` marks the others.
 
+## The bytes
+
+The dictionary records where a verb's code is. It does not record a second copy of what that code means. Anything that needs the offset of a `value`, the literal inside a `constant`, or the target of a call reads the bytes at `rbx` plus the xt and trusts them. `to` does this when it lifts `off` out of the fetch. A later rewrite of those bytes is the new truth. The reader sees the rewrite.
+
+Peephole edits are part of that. A tail call is one. `compile,` plants `E8 rel32`. When that call is the last action of a verb, `;` would next plant `ret` (`C3`). The call opcode becomes `E9`, a `jmp` with the same displacement, and the `ret` is not planted. The callee returns straight to the caller's caller. The same pass can fold other local instruction patterns. The edited bytes are what lookup's xt points at, and what the next reader decodes.
+
 ## The emission cursor
 
 `r12` is the only cursor the kernel writes through. `compile,`, `lit,`, `,code`, and the assembler all append there.
 
-The assembler sees the same address as a base and an offset. In `asm.f` those are the values `'code` and `'c`, and `,c` stores a byte at `'code + 'c` and adds 1 to `'c`. In the header the same pair is `'CODE` and `>CODE` while code is selected, and `'SCRATCH` and a scratch offset while a line is being gathered. The invariant is `r12 = base + offset`. `[` and `]` move the base, the offset, and `r12` together. A `value` is how `'code` and `'c` remember a base and an offset. `to` is how `[` and `]` update them.
+The assembler sees the same address as a base and an offset. In `asm.f` those are the verbs `'code` and `'c`, and `,c` stores a byte at the address `'code` leaves plus the offset `'c` leaves, then advances `'c` with `to`. In the header the same pair is `'CODE` and `>CODE` while code is selected, and `'SCRATCH` and a scratch offset while a line is being gathered. The invariant is `r12 = base + offset`. `[` and `]` move the base, the offset, and `r12` together by running those verbs and `to`.
 
 `[`, immediate, aims emission at scratch and returns to `eval`. If `r12` is already inside the scratch page, the code cursor is already saved and `[` leaves that save alone. Otherwise it stores the code position in `>SCRATCH` and points `r12` at `'SCRATCH`. The following tokens are ordinary calls and literals compiled into the scratch page. Immediate words still run at once.
 
@@ -254,9 +262,7 @@ The assembler sees the same address as a base and an offset. In `asm.f` those ar
 
 Inside a colon body `r12` is already on code, so `]` has no fragment to run and returns. `[` from inside a colon body saves the middle of the definition and gathers the following tokens in scratch. The matching `]` runs them with `r12` back in the middle of the definition. That is why a word written for a colon body also runs on an open line. The line is a colon body that lives for one `]`.
 
-`,code ( n -- )` stores `rax` at `[r12]`, adds 8 to `r12`, and drops. It appends a raw cell.
-
-`,data ( n -- )` does the same store at `[r13]` and adds 8 to `r13`. Header fields are displacements from `r13`, and `start` leaves `r13` on the header for the rest of the run. The allocation cursor that keeps `r13` still is `>DATA`. `value` uses `>DATA`.
+`,code ( n -- )` stores `rax` at `[r12]`, adds 8 to `r12`, and drops. It appends a raw cell into the code stream.
 
 ## :HEADER
 
@@ -266,30 +272,42 @@ Inside a colon body `r12` is already on code, so `]` has no fragment to run and 
 
 The body in the file stores `r12` at `[r13]` and returns. The call sites are the spec: the destination is `r13 + n`, and the value is the org-relative cursor of the word that follows.
 
+## Data
+
+`'DATA` is static storage inside verbs, and `r13` is its base for the whole run. The header is the prefix. Each field is a fixed displacement from `r13`, written into the verb that uses it when that verb is built. `>DATA` is the frontier after that prefix. A verb that allocates reads the frontier and adds the size to `>DATA`. The displacement is then part of that verb's code. The segment does not move while a verb runs.
+
+Running the verb is the access. `quit` contains the displacement of `RS0`. `eval` contains the displacement of `>LOOKUP`. `def` contains the displacement of `>LAST`. A `value` contains the displacement allotted for it, and the instruction is a move through `[r13+off]`. The header, the hook xts, the input cursors, and every allocation past `>DATA` are this and nothing else.
+
+`,data ( n -- )` writes `n` at the frontier and advances `>DATA` by 8. The instructions in `core.f` store at `[r13]` and add 8 to `r13`. The base stays on the header. The frontier is `>DATA`. Storage whose displacement sits in no verb has no name, because a name is a verb and the access is the execution of one.
+
 ## constant, value, and to
 
 All three are immediate. `constant` and `value` need the value now, so each starts with the `]` action. The fragment in front of them runs, `rax` is `n`, and `r12` is the code cursor. They record a dictionary entry there, plant a body, and run the `[` action.
 
-`constant ( n "name" -- )` plants a word that pushes `n`. The body is `lit,` of `n` followed by `ret,`. `n` is held aside across `parse`, because `parse` uses the scratch registers.
+`constant ( n "name" -- )` builds a verb that pushes `n`. The body is `lit,` of `n` followed by `ret,`. The number is an immediate in that verb. `constant` allocates nothing in `'DATA`. `n` is held aside across `parse`, because `parse` uses the scratch registers.
 
-`value ( n "name" -- )` defines a variable. The dictionary has nowhere to put a data pointer, so the cell lives in the data segment and the word's code computes its address. Let `off` be the current `>DATA`. Store `n` at `[r13 + off]`, then add 8 to `>DATA`. The body pushes, then `lea rax, [r13 + off]`, then `ret,`. `asm.f` has `lea,`. The created word leaves the address of the cell. Calling it is the only way to recover that address.
-
-`to ( n "name" -- )` has one behavior in both contexts, which is the point of the scratch rule. It parses the next name, finds the xt, and appends the same sequence at the current cursor. It does not run the fragment first. On an open line the `n` in front of `to` is still sitting in scratch, and this sequence is appended after it. `]` at the end of the line runs both. Inside a colon body the same bytes stay in the word.
-
-The created word leaves the address. The sequence stores `n` through that address and drops both:
+`value ( n "name" -- )` builds a verb whose code contains one static offset into `'DATA`. `off` is the current `>DATA`, the cell allotted for this verb. Store `n` at `[r13 + off]`, then add 8 to `>DATA`. The body pushes, then loads that cell, then returns:
 
 ```
-\ call the value word. It pushes n and leaves the address in rax.
-E8 rel32
-rdx rax mov,            \ address
-rax -8 [rbp] mov,       \ n
-rbp -8 #add,
-0 [rdx] rax mov,        \ store n at the address
-rax -8 [rbp] mov,       \ drop n
+0 [rbp] rax mov,
+rbp 8 #add,
+rax off [r13] mov,      \ mov rax, [r13+off]
+ret,
+```
+
+Running the verb fetches the cell. The offset stays in the instruction. Lookup returns the xt of this code in the code segment.
+
+`to ( n "name" -- )` is the meta-compilation word that modifies a `value`. It parses the name and looks up the xt. It reads `off` back out of the bytes at that xt, the displacement of the `[r13+off]` move, and compiles a store of TOS to the same place. The machine code is the record of the offset. It does not compile a call to the value. The same store is appended on an open line and inside a colon body. On an open line the `n` in front of `to` is still in scratch, and `]` runs the store. Inside a colon body the store stays in the definition.
+
+```
+off [r13] rax mov,      \ mov [r13+off], rax
+rax -8 [rbp] mov,
 rbp -8 #add,
 ```
 
-A missing name leaves a positive `rax` and falls into `error`, which quits. `rdx` is the scratch register in the register map, so the store uses it.
+A missing name leaves a positive `rax` and falls into `error`, which quits.
+
+Firth favors `value` over a Forth variable. A Forth variable would be a `constant` whose code pushes a fixed data address, and `@` and `!` would be the r13-relative move. `variable foo` then `10 cells allot` means: `foo` is the constant `'DATA + >DATA` captured at that moment, and `10 cells allot` adds 80 to `>DATA`. Running `foo` pushes that constant. Lookup of `foo` returns the xt of the code that pushes it, the code in the code segment, every time.
 
 ## : and ;
 
@@ -307,9 +325,9 @@ A missing name leaves a positive `rax` and falls into `error`, which quits. `rdx
 
 `42 constant answer`. `42` is `number,`, a literal in scratch. `constant` runs `]`: the fragment pushes 42 and `r12` is the code cursor. The body is that same literal plus `ret,`. The entry points at the body. `[` opens scratch.
 
-`42 value cell` is the same shape. The 42 is stored at `r13 + >DATA`, `>DATA` advances one cell, and the body is `lea rax, [r13 + off]` plus `ret,`.
+`42 value cell` allots one cell, stores 42 there, and the verb is the fetch of `[r13+off]`. Running `cell` pushes 42.
 
-`7 to cell` on an open line. `7` compiles a literal into scratch. `to` appends the call to `cell` and the store. End of line runs that fragment at the code cursor, and the cell becomes 7. Inside a colon definition the identical bytes are part of the definition.
+`7 to cell` on an open line. `7` compiles a literal into scratch. `to` looks up `cell`, reads `off` from that code, and appends `mov [r13+off], rax` plus a drop. End of line runs that store. Inside a colon definition the identical store stays in the definition.
 
 ## Names
 
