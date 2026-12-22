@@ -36,8 +36,9 @@
 256 const >LOOKUP    \ xt to find a word in dict
 264 const >NUMBER,   \ xt to convert a wrod to a number
 272 const >COMPILE,  \ xt to compile an xt
-280 const >EXECUTE,  \ xt to excute an xt
+280 const >EXECUTE   \ xt to execute an xt
 288 const >ERROR     \ xt to compile a quit
+296 const >CALL      \ code cursor just past the last compiled call (; tail-call)
 
 \ maximum value consts
 256  const |TIB|      \ max size of TIB in bytes

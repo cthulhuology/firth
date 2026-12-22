@@ -242,11 +242,11 @@ rcx neg,
 
 The instructions in `core.f` for `immediate` negate the `>LAST` cell itself and store that pointer back. The sign of the xt is the flag.
 
-Words that parse a name or move the cursor are marked this way, so `execute` runs them before the next token. That set is `def`, `:HEADER`, `immediate`, `constant`, `value`, `to`, `[`, `]`, `:`, and `;`. `immediate` is marked by storing its own xt negative. After that, the word `immediate` marks the others.
+Words that parse a name or move the cursor are marked this way, so `execute` runs them before the next token. That set is `def`, `:HEADER`, `immediate`, `constant`, `value`, `to`, `[`, `]`, `:`, and `;`. `immediate` is marked by storing its own xt negative. After that, the word `immediate` marks the others. The helpers `>scratch`, `scratch>`, `const,`, `,stub`, `@d`, `!d`, and `tailcall`, and every verb a `constant` or `value` creates, are ordinary words — only the defining words are immediate.
 
 ## The bytes
 
-The dictionary records where a verb's code is. It does not record a second copy of what that code means. Anything that needs the offset of a `value`, the literal inside a `constant`, or the target of a call reads the bytes at `rbx` plus the xt and trusts them. `to` does this when it lifts `off` out of the fetch. A later rewrite of those bytes is the new truth. The reader sees the rewrite.
+The dictionary records where a verb's code is. It does not record a second copy of what that code means. Anything that needs the offset of a `value`, the literal inside a `constant`, or the target of a call reads the bytes at `rbx` plus the xt and trusts them. A `value` keeps `off` in the immediate of its shadow constant; `to` reaches the setter and `'` reaches the shadow by a fixed distance from the getter, not from a second table. A later rewrite of those bytes is the new truth. The reader sees the rewrite.
 
 Peephole edits are part of that. A tail call is one. `compile,` plants `E8 rel32`. When that call is the last action of a verb, `;` would next plant `ret` (`C3`). The call opcode becomes `E9`, a `jmp` with the same displacement, and the `ret` is not planted. The callee returns straight to the caller's caller. The same pass can fold other local instruction patterns. The edited bytes are what lookup's xt points at, and what the next reader decodes.
 
@@ -256,9 +256,15 @@ Peephole edits are part of that. A tail call is one. `compile,` plants `E8 rel32
 
 The assembler sees the same address as a base and an offset. In `asm.f` those are the verbs `'code` and `'c`, and `,c` stores a byte at the address `'code` leaves plus the offset `'c` leaves, then advances `'c` with `to`. In the header the same pair is `'CODE` and `>CODE` while code is selected, and `'SCRATCH` and a scratch offset while a line is being gathered. The invariant is `r12 = base + offset`. `[` and `]` move the base, the offset, and `r12` together by running those verbs and `to`.
 
-`[`, immediate, aims emission at scratch and returns to `eval`. If `r12` is already inside the scratch page, the code cursor is already saved and `[` leaves that save alone. Otherwise it stores the code position in `>SCRATCH` and points `r12` at `'SCRATCH`. The following tokens are ordinary calls and literals compiled into the scratch page. Immediate words still run at once.
+`>SCRATCH` is the whole of the state. It holds the saved code cursor while emission is diverted to scratch, and `0` while emission is on code. That one cell is both the save slot and the mode flag, so neither `[` nor `]` has to range-test `r12` against the scratch page. `r12` itself stays the single live cursor; the kernel does not maintain a separate `>CODE`.
 
-`]`, immediate, closes that fragment. `FIRTH.md`: restore the saved code offset into `>CODE`, clear the saved offset, plant a `ret` at the end of the fragment, and call `'SCRATCH`. The call happens after `r12` is the code cursor, so a mnemonic that runs inside the fragment appends to code. Emitters advance `r12`, and that advanced address is the code cursor after the return. An empty fragment (`r12` still equal to `'SCRATCH`) restores the code cursor and does not call.
+Two plain helpers carry the bodies, because the assembler only branches to a defined word, not to a local label. Each of `[` and `]` is then a one-line guard that tail-jumps to its helper:
+
+`>scratch` saves `r12` into `>SCRATCH` and sets `r12` to `'SCRATCH`. `scratch>` plants a `ret` at the fragment end, loads `r12` from `>SCRATCH`, zeros `>SCRATCH`, and calls `'SCRATCH`.
+
+`[`, immediate, reads `>SCRATCH`. If it is `0` the kernel is on code, so `[` tail-jumps `>scratch` to divert. If it is non-zero the kernel is already diverted and `[` leaves the save alone and returns. The following tokens are ordinary calls and literals compiled into the scratch page. Immediate words still run at once.
+
+`]`, immediate, reads `>SCRATCH`. If it is non-zero `]` tail-jumps `scratch>`: the `ret` is planted, `r12` becomes the saved code cursor, `>SCRATCH` is cleared, and `'SCRATCH` is called. The call happens after `r12` is the code cursor, so a mnemonic that runs inside the fragment appends to code; emitters advance `r12`, and that advanced address is the code cursor after the return. If `>SCRATCH` is `0`, `r12` is already on code — a colon body, no fragment — and `]` returns. An empty fragment is not a special case: `scratch>` plants its `ret` at `'SCRATCH` and calls it, which runs a single `ret` and is a no-op.
 
 Inside a colon body `r12` is already on code, so `]` has no fragment to run and returns. `[` from inside a colon body saves the middle of the definition and gathers the following tokens in scratch. The matching `]` runs them with `r12` back in the middle of the definition. That is why a word written for a colon body also runs on an open line. The line is a colon body that lives for one `]`.
 
@@ -282,52 +288,263 @@ Running the verb is the access. `quit` contains the displacement of `RS0`. `eval
 
 ## constant, value, and to
 
-All three are immediate. `constant` and `value` need the value now, so each starts with the `]` action. The fragment in front of them runs, `rax` is `n`, and `r12` is the code cursor. They record a dictionary entry there, plant a body, and run the `[` action.
+All three are immediate. `constant` and `value` need the value now, so each starts with the `]` action: the fragment in front runs, `rax` is `n`, and `r12` is the code cursor. They lay code at `r12`, record a name, and run the `[` action. `to` is different. It lays no body and switches no mode. It plants one call at the current cursor, which is scratch on an open line and the colon body inside a definition.
 
-`constant ( n "name" -- )` builds a verb that pushes `n`. The body is `lit,` of `n` followed by `ret,`. The number is an immediate in that verb. `constant` allocates nothing in `'DATA`. `n` is held aside across `parse`, because `parse` uses the scratch registers.
+Four facts drive this section, and the scratch model makes all four fall out of words that already exist:
 
-`value ( n "name" -- )` builds a verb whose code contains one static offset into `'DATA`. `off` is the current `>DATA`, the cell allotted for this verb. Store `n` at `[r13 + off]`, then add 8 to `>DATA`. The body pushes, then loads that cell, then returns:
+1. The value in front is compiled code in scratch, not a stack cell. `number,` planted it; nothing has run it. `execute` already dropped the xt, so `rax` is the previous top, not `n`. Only after `]` runs the fragment is `rax = n`. Reading `n` off the stack without running `]` is the mistake that looks right and never works.
+2. A body whose bytes depend on a runtime number is assembled by the word as it runs, through `r12`, the same way `def` and `,code` already write. You cannot spell `off [r13] mov,` in the source, because that bakes the `off` that existed while `core.f` was assembled, not the `>DATA` of the definition.
+3. The bytes are the record. A `constant` carries `n` as its immediate. A `value`'s offset into `'DATA` is carried by an unnamed shadow constant. `to` and `'` recover what they need from the fixed layout of that code, not from a second table.
+4. `constant` and `value` are a matched `] … [`. `to` touches neither.
 
-```
-0 [rbp] rax mov,
-rbp 8 #add,
-rax off [r13] mov,      \ mov rax, [r13+off]
-ret,
-```
+### helpers
 
-Running the verb fetches the cell. The offset stays in the instruction. Lookup returns the xt of this code in the code segment.
+Four plain (non-immediate) words carry the weight. They are defined above `constant`.
 
-`to ( n "name" -- )` is the meta-compilation word that modifies a `value`. It parses the name and looks up the xt. It reads `off` back out of the bytes at that xt, the displacement of the `[r13+off]` move, and compiles a store of TOS to the same place. The machine code is the record of the offset. It does not compile a call to the value. The same store is appended on an open line and inside a colon body. On an open line the `n` in front of `to` is still in scratch, and `]` runs the store. Inside a colon body the store stays in the definition.
+`const, ( n -- )` emits an unnamed constant verb at `r12` — `push ; mov rax, n ; ret` — and drops `n`. It is 19 bytes, the same length for every `n`, because the number is always a 64-bit immediate. That fixed length is what lets `'` find a shadow by subtraction.
 
 ```
-off [r13] rax mov,      \ mov [r13+off], rax
-rax -8 [rbp] mov,
-rbp -8 #add,
+def const, ( n -- )
+    rcx $08C5834800458948 #mov,   \ push:  mov [rbp],rax ; add rbp,8
+    0 [r12] rcx mov,
+    r12 8 #add,
+    rcx $B848 #mov,               \ mov rax, imm64   (opcode 48 B8)
+    0 [r12] rcx movl,
+    r12 2 #add,
+    0 [r12] rax mov,              \ the imm64 is n
+    r12 8 #add,
+    rcx $C3 #mov,                 \ ret,
+    0 [r12] rcx movb,
+    r12 1 #add,
+    rax -8 [rbp] mov,             \ drop n
+    rbp -8 #add,
+    ret,
 ```
 
-A missing name leaves a positive `rax` and falls into `error`, which quits.
+`@d ( off -- n )` and `!d ( n off -- )` are the data-relative fetch and store. The shadow pushes an offset into `'DATA`; these add `r13`:
 
-Firth favors `value` over a Forth variable. A Forth variable would be a `constant` whose code pushes a fixed data address, and `@` and `!` would be the r13-relative move. `variable foo` then `10 cells allot` means: `foo` is the constant `'DATA + >DATA` captured at that moment, and `10 cells allot` adds 80 to `>DATA`. Running `foo` pushes that constant. Lookup of `foo` returns the xt of the code that pushes it, the code in the code segment, every time.
+```
+def @d ( off -- n )
+    rdx r13 mov,
+    rdx rax add,
+    rax 0 [rdx] mov,
+    ret,
+
+def !d ( n off -- )
+    rdx r13 mov,
+    rdx rax add,            \ rdx = r13 + off
+    rax -8 [rbp] mov,       \ rax = n, drop off
+    rbp -8 #add,
+    0 [rdx] rax mov,        \ [r13+off] = n
+    rax -8 [rbp] mov,       \ drop n
+    rbp -8 #add,
+    ret,
+```
+
+`,stub ( shadow target -- )` emits a two-instruction verb at `r12` — `call shadow ; jmp target` — and drops both. It is 10 bytes, `E8 rel32` then `E9 rel32`. The `jmp` is a tail call: `target` returns straight to the stub's caller.
+
+```
+def ,stub ( shadow target -- )
+    rcx $E8 #mov,
+    0 [r12] rcx movb,
+    rdx -8 [rbp] mov,        \ rdx = shadow
+    rcx r12 mov,
+    rcx 5 #add,
+    rdx rcx sub,             \ rel32 = shadow - (r12+5)
+    1 [r12] rdx movl,
+    r12 5 #add,
+    rcx $E9 #mov,
+    0 [r12] rcx movb,
+    rcx r12 mov,
+    rcx 5 #add,
+    rax rcx sub,             \ rel32 = target - (r12+5)
+    1 [r12] rax movl,
+    r12 5 #add,
+    rax -16 [rbp] mov,       \ drop shadow and target
+    rbp -16 #add,
+    ret,
+```
+
+### constant
+
+`constant ( n "name" -- )` builds a verb that pushes `n`. Run the fragment, record the name at the code cursor, lay the body, reopen scratch.
+
+```
+def constant ( n "name" -- )
+    offset ] #call,         \ run the fragment: rax = n, r12 -> code
+    offset def #call,        \ parse the name, lay the dict entry (xt = r12)
+    offset const, #call,     \ emit  push ; mov rax,n ; ret   (consumes n)
+    offset [ #call,          \ reopen scratch
+    ret,
+immediate
+```
+
+`def` records `xt = r12`, the address `const,` is about to write at. `const,` consumes the `n` the fragment left, so the net data-stack effect is `( n -- )`, and the fragment's push is balanced by `const,`'s drop.
+
+### value
+
+`value ( n "name" -- )` lays three verbs back to back and names the middle one. All three are fixed length, so the other two are a fixed distance from the name:
+
+| artifact | body | size |
+| --- | --- | --- |
+| shadow | `push ; mov rax, off ; ret` (a `const,` of `off`) | 19 |
+| get | `call shadow ; jmp @d` | 10 |
+| set | `call shadow ; jmp !d` | 10 |
+
+The dictionary entry points at **get**. A bare `myvalue` is an ordinary word, so `eval`'s `compile,` step plants a call to it, and get fetches the current contents of the cell. `off` is `>DATA` at definition time; `value` seeds the cell with `n` and advances `>DATA` by 8. The shadow is the one piece of `off`'s record, so `'` and `to` never read the fetch or store bytes — they index the fixed layout.
+
+```
+def value ( n "name" -- )
+    offset ] #call,               \ run the fragment: rax = n, r12 -> code
+    r10 >DATA [r13] mov,          \ off = data frontier
+    rdx r13 mov,
+    rdx r10 add,
+    0 [rdx] rax mov,              \ [r13+off] = n
+    rdx r10 mov,
+    rdx 8 #add,
+    >DATA [r13] rdx mov,          \ >DATA += 8
+    rax -8 [rbp] mov,             \ drop n
+    rbp -8 #add,
+
+    0 [rbp] rax mov,              \ push off
+    rbp 8 #add,
+    rax r10 mov,
+    offset const, #call,          \ 1) shadow: const, of off
+
+    offset def #call,             \ name the getter (xt = r12 = get stub)
+
+    rcx r12 mov,
+    rcx 19 #sub,                  \ shadow is |const| bytes back
+    rdx ' @d #mov,
+    rdx rbx add,                  \ @d absolute
+    0 [rbp] rax mov, rbp 8 #add, rax rcx mov,   \ push shadow
+    0 [rbp] rax mov, rbp 8 #add, rax rdx mov,   \ push @d
+    offset ,stub #call,           \ 2) get: call shadow ; jmp @d
+
+    rcx r12 mov,
+    rcx 29 #sub,                  \ shadow is |const|+|get| bytes back
+    rdx ' !d #mov,
+    rdx rbx add,                  \ !d absolute
+    0 [rbp] rax mov, rbp 8 #add, rax rcx mov,
+    0 [rbp] rax mov, rbp 8 #add, rax rdx mov,
+    offset ,stub #call,           \ 3) set: call shadow ; jmp !d
+
+    offset [ #call,               \ reopen scratch
+    ret,
+immediate
+```
+
+`' @d` and `' !d` resolve when `core.f` is assembled: they are the org-relative xts of the two helpers, loaded as immediates and fixed up to absolute with `rbx`. `@d`, `!d`, `const,`, and `,stub` are defined above `value`.
+
+### to
+
+`to ( n "name" -- )` looks up the getter, derives the setter (a fixed `|get|` = 10 bytes past it), and plants `call setter` at the current cursor. It never runs the fragment and never switches modes, so the identical call is compiled whether `7 to cell` sits on an open line or inside a colon body. On an open line the planted call lands in scratch and runs at end of line; inside a definition it stays in the body.
+
+```
+def to ( n "name" -- )
+    offset lookup #call,      \ rax = getter xt, 0 if unknown
+    rax rax test,
+    offset quit #jz,          \ unknown name: abandon the line
+    rdx rax mov,
+    rdx rbx add,
+    rdx 10 #add,              \ setter = rbx + getter + |get|
+    rax -8 [rbp] mov,         \ drop the cell lookup pushed
+    rbp -8 #add,
+    rcx $E8 #mov,             \ plant  call setter  at r12
+    0 [r12] rcx movb,
+    rcx r12 mov,
+    rcx 5 #add,
+    rdx rcx sub,              \ rel32 = setter - (r12+5)
+    1 [r12] rdx movl,
+    r12 5 #add,
+    ret,
+immediate
+```
+
+`5 to myvalue` compiles a literal `5` and then `call set`. When that runs, set calls the shadow for `off`, and `!d` stores `5` at `[r13+off]`. The unknown-name path jumps to `quit`; routing it through `>ERROR` with the offending token is left open, because `execute` pushes `-1` after an immediate word and would mask the error step.
+
+### '
+
+`' ( "name" -- xt )` ticks a value's shadow. The getter is the dictionary entry; the shadow is the constant `|const|` = 19 bytes before it, so the xt is pure arithmetic:
+
+```
+    \ shadow xt = getter xt - 19
+```
+
+Because every shadow/get/set is fixed length, this is a compile-time constant. `' myvalue` yields a verb that pushes the cell's offset in `'DATA` — the hook for address arithmetic and for a `variable`-style word, where `'DATA`-relative `@` and `!` sit on top of the shadow. (Generalizing `'` to non-values, which carry no shadow, is still open.)
+
+Firth favors `value` over a Forth variable. A variable is this same shape read through its shadow: `' foo` is the offset, `10 cells allot` adds 80 to `>DATA`, and `@` and `!` are the `r13`-relative move. Lookup of `foo` returns the xt of the getter, the code in the code segment, every time.
 
 ## : and ;
 
-`: ( "name" -- )` is immediate. It runs the `]` action so anything in front of it on the line executes and `r12` is the code cursor. It then does the dictionary write `def` does. It does not run `[`. The rest of the line, and later lines, are `compile,` and `number,` into that word, because `r12` is outside scratch and the end-of-line rule leaves it there.
+`:` and `;` are the high-level pair, the way `def` and the assembler mnemonics are the low-level pair. Three properties set them apart from a traditional Forth, and all three come free from the architecture rather than from extra machinery.
 
-`; ( -- )` is immediate. It appends `ret,` and runs the `[` action. The tokens after `;` on the same line are interpreted. `asm.f` ends every colon definition with this word. It is the other half of `:`, and `core.f` does not yet declare it.
+**No smudge, so recursion is free.** `def` publishes the dictionary entry before the body is compiled — `>LAST` points at the new word immediately. So inside its own body the word is already findable, and `lookup` resolves it. There is no hidden/smudge bit to clear at `;`. ColorForth makes the red word referenceable at once; `def` already does. `: loop ... loop ;` compiles a call to `loop` itself.
 
-`def` is itself immediate, and its body is a call to `parse` plus stores. `:` can perform that write with `r12` already on code. A call enters the body directly. The nested `parse` still reads the name.
+**Definitions fall through.** Code, data, and dictionary are separate segments, so the code stream has no header bytes wedged between one body and the next. A body with no trailing `ret` simply continues into the body that follows. `:` does not terminate the previous word or pad anything; it only records a new entry at the current cursor. `start` falling into `exit` is the same fact.
+
+**`;` does not shift state.** The kernel is always compiling — to scratch when interpreting, to code inside a definition — so there is no compile/interpret `STATE` to flip. `;` compiles one thing: a `ret`, or, when the instruction it follows is a `call` to an xt, the peephole rewrites that `call` (`E8`) as a `jmp` (`E9`) and emits no `ret` — a tail call. `;` does not reopen scratch and does not close the definition. A definition stays open until the next `:`/`def` records a new entry (fall-through) or an explicit `[` returns to interpreting.
+
+That one change — `;` is a return, not a terminator — lets several `;` live in one definition and removes most structured-loop words:
+
+- `: test if case1 ; then case2 ;` — the true branch runs `case1` and returns; the false branch skips to `then` and runs `case2`.
+- `: finally if case1 else case2 ; then case3 ;` — true runs `case1`, falls through `then` into `case3`, returns; false runs `case2` and returns early, never reaching `case3`.
+- `: loop case1 if loop ; then case2 ;` — `case1`, and while it stays true the tail call `loop ;` (now `jmp loop`) repeats; when false, `case2`. A whole loop with no loop word.
+
+### :
+
+`: ( "name" -- )` is `]` then `def`. The `]` runs any pending scratch fragment and leaves `r12` on the code cursor — a no-op when a definition is already open. `def` parses the name and writes the entry with `xt = r12`. `:` does not run `[`, so the following tokens, on this line and later lines, are `compile,` and `number,` straight into the body.
+
+```
+def : ( "name" -- )
+    offset ] #call,
+    offset def #call,
+    ret,
+immediate
+```
+
+### ;
+
+`; ( -- )` plants a `ret`, unless the preceding emission was a call, in which case it rewrites that call as a `jmp` in place and plants nothing. It never touches the scratch mode.
+
+The peephole must know the previous instruction was a call, and a byte test (`[r12-5] == E8`) is not safe — a literal's immediate can hold a `0xE8` byte. So `compile,` records the cursor just past every call it plants in `>CALL`, and `;` tail-calls only when `>CALL` still equals `r12`, i.e. nothing was emitted since. `tailcall` clears `>CALL` as it consumes it, so an empty `: b ;` right after a tail-called `: a ... ;` cannot re-fire on `a`'s last instruction.
+
+```
+def tailcall ( -- )		\ rewrite the preceding call (E8) as a jmp (E9)
+    rcx $E9 #mov,
+    -5 [r12] rcx movb,
+    rcx rcx xor,
+    >CALL [r13] rcx mov,	\ consume it; a following ; must not re-fire
+    ret,
+
+def ; ( -- )
+    rcx >CALL [r13] mov,
+    r12 rcx cmp,
+    offset tailcall #jz,	\ last emission was a call -> tail-call it
+    rcx $C3 #mov,		\ else plant a ret
+    0 [r12] rcx movb,
+    r12 1 #add,
+    ret,
+immediate
+```
+
+`compile,` (still a stub) owes `;` one instruction: `>CALL [r13] r12 mov,` after it advances `r12` past the call. Until it does, `>CALL` never matches and `;` always plants a plain `ret` — the safe default.
+
+Only regular colon words are compiled as calls (through `compile,`) and so are eligible for the tail-call. The arithmetic, logic, and stack primitives (`+`, `-`, `dup`, `drop`, `and`, …) are immediate compiling words — like SwiftForth `code` words they inline their own assembly through the execute step and never set `>CALL`, so `;` always plants a plain `ret` after them. The tail-call fires only on a trailing call to a *called* word, such as the recursive `loop`.
+
+The dictionary write is factored into `entry, ( "name" -- )`: `parse` plus the three cell stores, no mode change. `def` is `] entry, [` — flush the previous body to code, record the entry with `r12` on the code cursor, reopen scratch for the mnemonic body. `:` is `] entry,` — same flush and record, but no reopen, so the colon body compiles straight into code. `constant` and `value` call `entry,` directly, between their own `]` and `[`. Because `def` references `]`, `entry,`, and `[`, those are ordered ahead of it in `core.f`, which is also the order the cross-compile's target dictionary is built in.
 
 ## Two lines
 
 `def double` on a line by itself, with scratch empty. `]` restores the code cursor, the entry records it, `[` aims at scratch again. The next line `rax rax add,` `ret,` is compiled as calls in scratch. End of line: `]` aims `r12` back at `double` and runs the calls, so `add,` and `ret,` append the machine code of `double`.
 
-`: double dup + ;`. `:` runs `]`, records `double` at the code cursor, and leaves `r12` there. `dup` and `+` are positive xts, so `compile,` plants two calls. `;` plants `ret,` and aims `r12` at scratch.
+`: double dup + ;`. `:` runs `]`, records `double` at the code cursor, and leaves `r12` there. `dup` and `+` are immediate compiling primitives — each inlines its own machine code (`dup` a push-copy, `+` an `add` of nos into tos then an inline nip), so neither plants a call. `;` finds no trailing call (`>CALL` ≠ `r12`) and plants a plain `ret`. The body is fully inline: `<dup> <+> ret`. `r12` stays on code; the definition stays open.
 
 `42 constant answer`. `42` is `number,`, a literal in scratch. `constant` runs `]`: the fragment pushes 42 and `r12` is the code cursor. The body is that same literal plus `ret,`. The entry points at the body. `[` opens scratch.
 
-`42 value cell` allots one cell, stores 42 there, and the verb is the fetch of `[r13+off]`. Running `cell` pushes 42.
+`42 value cell` allots one cell, seeds it with 42, and lays three verbs: a shadow (`-- off`), a getter (`call shadow ; jmp @d`), and a setter (`call shadow ; jmp !d`). `cell` names the getter. Running `cell` pushes 42.
 
-`7 to cell` on an open line. `7` compiles a literal into scratch. `to` looks up `cell`, reads `off` from that code, and appends `mov [r13+off], rax` plus a drop. End of line runs that store. Inside a colon definition the identical store stays in the definition.
+`7 to cell` on an open line. `7` compiles a literal into scratch. `to` looks up `cell`, adds `|get|` to reach the setter, and appends `call set` into scratch. End of line runs it: the setter fetches `off` from the shadow and `!d` stores 7. Inside a colon definition the identical call stays in the definition.
 
 ## Names
 

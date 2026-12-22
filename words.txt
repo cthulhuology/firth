@@ -1,6 +1,8 @@
 not
 and
 or
+xor
+within
 value
 to
 + 
@@ -19,6 +21,7 @@ else
 >r
 @r
 r>
+r@
 do
 loop
 drop

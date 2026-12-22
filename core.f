@@ -15,11 +15,7 @@ def start
     rdx rbx add,
     rdx call,
 
-\ exit the process with status n
-def exit ( n -- )	\ rax has status!
-    sys_exit,
-
-\ reset stack pointers, accept words eval loop 
+\ reset stack pointers, accept words eval loop
 def quit ( -- )
     \ reset stacks
     rsp RS0 [r13] mov,
@@ -31,8 +27,9 @@ def quit ( -- )
         rdx rbx add,		\ compute absolute addr
         rdx call,               \ call 'ACCEPT
         rax 0 #cmp,
-        offset quit #je,       \ if no bytes, or error quit
-        offset exit #jl,       \ if no bytes, or error quit
+        offset quit #je,       \ nothing to read: reset and wait
+        \ todo: at end of source, revector >ACCEPT to an accept that waits on a
+        \ todo: UI input buffer, instead of quit re-reading the same source
 
     \ lookup words and eval loop
     def eval
@@ -64,63 +61,195 @@ def quit ( -- )
     offset refill #jmp,
 
 
-\ fixes up a header entry in the data segment
+\ publish the code cursor (r12 - rbx, an org-relative xt) into header field n,
+\ then drop n.  used as  >ACCEPT :HEADER  before  def accept , and likewise for
+\ the other hooks.  todo (self-host): wrap with ] / [ so the scratch reader can
+\ run it; under the cross-compile the field offset is already on the stack.
 def :HEADER ( n -- )
-    [r13] r12 mov,
-    ret
+    rdx r12 mov,
+    rdx rbx sub,		\ rdx = r12 - rbx  (the next word's xt)
+    rcx r13 mov,
+    rcx rax add,		\ rcx = r13 + n   (n = the header field offset)
+    0 [rcx] rdx mov,		\ [r13 + n] = org-relative cursor
+    rax -8 [rbp] mov,		\ drop n
+    rbp -8 #add,
+    ret,
+immediate
 
-\ reads to 'TIB #TIB from STDIN, reset >IN #IN IN>
+\ the vectored reader. no syscall: input is already resident. this variant
+\ points 'TIB at the source segment; other variants point it at a UI input
+\ buffer or at freshly loaded source. resets the per-word cursors, returns len
 >ACCEPT :HEADER
 def accept ( -- n )
-    rdx rdx xor         \ clear #IN >IN IN>
+    rdx rdx xor,		\ clear #IN >IN IN> 'LINE
     #IN [r13] rdx mov,
     >IN [r13] rdx mov,
     IN> [r13] rdx mov,
-    'TIB |TIB| sys_read, \ readline to tib
-    #TIB [r13] rax mov,  \ update #TIB
+    'LINE [r13] rdx mov,	\ 'LINE = 0 (start of the first line)
+    rcx 'SOURCE [r13] mov,	\ 'TIB = 'SOURCE
+    'TIB [r13] rcx mov,
+    rax >SOURCE [r13] mov,	\ #TIB = >SOURCE (bytes written so far)
+    #TIB [r13] rax mov,
+    rdx 1 #mov,
+    #LINE [r13] rdx mov,	\ #LINE = 1
     ret,
 
-\ find a word IN> #IN and return xt | 0
+\ parse the next word in 'TIB from >IN: skip leading whitespace (byte <= 32),
+\ set IN> at the word start, scan to the next whitespace, set #IN. >IN is left
+\ just past the word. leaves the data stack alone; bounded by #TIB.
+\ todo: track \n to maintain #LINE / 'LINE for error reporting.
+def parse ( "name" -- )
+    \ --- skip leading whitespace ---
+    'c					\ compile-time: loop top L1 on the data stack
+    rcx >IN [r13] mov,
+    rdx #TIB [r13] mov,
+    rcx rdx cmp,
+    5 #jl, patch			\ >IN < #TIB: continue, else break (input exhausted)
+    r11 'TIB [r13] mov,
+    r11 rcx add,
+    r10 r10 xor,
+    r10 0 [r11] movb,			\ r10 = byte at 'TIB + >IN
+    r10 32 #cmp,
+    5 #jle, patch			\ byte <= 32: continue, else break (word start found)
+    \ whitespace: track newlines for error reporting
+    r10 10 #cmp,
+    5 #je, patch			\ char == 10: run the newline block; else skip it
+    rdx #LINE [r13] mov,
+    rdx 1 #add,
+    #LINE [r13] rdx mov,		\ #LINE++
+    rdx rcx mov,
+    rdx 1 #add,
+    'LINE [r13] rdx mov,		\ 'LINE = >IN + 1  (start of the next line)
+    resolve				\ newline-skip lands here
+    rcx 1 #add,
+    >IN [r13] rcx mov,			\ >IN++
+    'c 5 + - #jmp,			\ loop back to L1
+    resolve				\ word-start break lands here
+    resolve				\ input-exhausted break lands here
+    \ --- IN> = >IN (word start) ---
+    rcx >IN [r13] mov,
+    IN> [r13] rcx mov,
+    \ --- scan the word ---
+    'c					\ loop top L2
+    rcx >IN [r13] mov,
+    rdx #TIB [r13] mov,
+    rcx rdx cmp,
+    5 #jl, patch			\ in bounds: continue, else break (end of input)
+    r11 'TIB [r13] mov,
+    r11 rcx add,
+    r10 r10 xor,
+    r10 0 [r11] movb,
+    r10 32 #cmp,
+    5 #jg, patch			\ byte > 32: continue, else break (word end)
+    rcx 1 #add,
+    >IN [r13] rcx mov,			\ >IN++
+    'c 5 + - #jmp,			\ loop back to L2
+    resolve				\ word-end break lands here
+    resolve				\ end-of-input break lands here
+    \ --- #IN = >IN - IN> ---
+    rcx >IN [r13] mov,
+    rdx IN> [r13] mov,
+    rcx rdx sub,			\ rcx = >IN - IN>  (word length)
+    #IN [r13] rcx mov,
+    ret,
+
+\ parse the next word, then search the dictionary for it. push the old tos and
+\ leave the word's xt (sign = immediate flag) or 0 if not found. entry 0 is the
+\ 0 0 0 sentinel at 'DICT, so a zero xt means we've run off the end.
 >LOOKUP :HEADER
-def lookup (  --- xt )
+def lookup ( -- xt )
+    offset parse #call,			\ parse the next word -> IN> #IN
+    0 [rbp] rax mov,			\ push old tos
+    rbp 8 #add,
+    rax rax xor,			\ default result: xt = 0 (not found)
+    rdx >LAST [r13] mov,		\ rdx = newest entry
+    cld,				\ string compares run forward
+    'c					\ SL: search-loop top (compile-time data stack)
+    rcx 0 [rdx] mov,			\ entry xt
+    rcx rcx test,
+    5 #jnz, patch			\ xt != 0: examine; else entry 0 -> not found (RS: nf)
+    rcx 8 [rdx] mov,			\ entry length
+    r10 #IN [r13] mov,
+    rcx r10 cmp,
+    5 #je, patch			\ len == #IN: compare bytes; else skip compare (RS: nf lm)
+    rsi 'TIB [r13] mov,
+    r8 IN> [r13] mov,
+    rsi r8 add,				\ rsi = 'TIB + IN>        (the token)
+    rdi 'SOURCE [r13] mov,
+    r8 16 [rdx] mov,
+    rdi r8 add,				\ rdi = 'SOURCE + off     (the entry name)
+    rcx #IN [r13] mov,			\ rcx = byte count
+    repe, cmpsb,			\ ZF = 1 iff all #IN bytes equal
+    resolve				\ length-mismatch lands here (ZF = 0)
+    9 #jnz,				\ no match: skip the 9-byte found block
+    rax 0 [rdx] mov,			\ match: xt = entry xt  (4 bytes)
+    patch				\ match: jump to the end (5 bytes) (RS: nf fd)
+    rdx 24 #sub,			\ next entry (down toward 'DICT)
+    'c 5 + - #jmp,			\ loop back to SL
+    resolve				\ fd: match -> end
+    resolve				\ nf: not found -> end
+    ret,
 
-
-\ call an xt  if negative
+\ execute, : the eval dispatch hook. run the word only if it is immediate
+\ (xt < 0), leaving -1; otherwise leave the xt for compile,.
 >EXECUTE :HEADER
+def execute, ( xt -- )
+    rax rax test,
+    1 #js,			\ xt < 0: skip the ret, fall into the body
+    ret,			\ xt >= 0: leave for compile,
+    r10 rax mov,
+    r10 neg,			\ r10 = -xt = code offset
+    rax -8 [rbp] mov,		\ drop xt, rax = caller tos
+    rbp -8 #add,
+    rdx r10 mov,
+    rdx rbx add,		\ absolute addr
+    rdx call,			\ run it
+    0 [rbp] rax mov,		\ push its result
+    rbp 8 #add,
+    rax -1 #mov,		\ leave -1
+    ret,
+
+\ execute ( xt -- ) : the forth word. run the word at rbx + |xt| for either sign
+\ (xt < 0 = immediate), consume the xt, and tail-jump so it returns to our
+\ caller. normally compiled (via compile,) into words that supply an xt at run
+\ time (vectored execution, ' foo execute, dispatch tables).
 def execute ( xt -- )
- 
-\ compile a call to an xt
+    rdx rax mov,		\ rdx = xt
+    rdx rdx test,
+    3 #jns,			\ xt >= 0: skip the neg (xt already the offset)
+    rdx neg,			\ xt < 0: rdx = -xt
+    rdx rbx add,		\ rdx = rbx + |xt| = absolute address
+    rax -8 [rbp] mov,		\ drop xt (rax = nos)
+    rbp -8 #add,
+    rdx jmp,			\ tail-jump to the word
+
+\ compile a call to an xt if positive, else leave it
 >COMPILE, :HEADER
 def compile, ( xt  -- )
-
-\  Compile a numeric literal
->NUMBER, :HEADER
-def number,
-
->ERROR :HEADER
-def error
-
-
-\ if >IN < $TIB
-\ 	starts from >IN, skips spaces until word, 
-\ 	sets IN> to start of word 
-\ 	sets #IN to the length 
-\ 	set >IN to character after IN> #IN +
-def parse ( "name" -- )
-
+    rax rax test,
+    1 #jg,			\ xt > 0: skip the ret, fall into the body
+    ret,			\ xt <= 0: leave it
+    rdx rax mov,
+    rdx rbx add,		\ target = rbx + xt
+    rcx $E8 #mov,
+    0 [r12] rcx movb,
+    rcx r12 mov,
+    rcx 5 #add,
+    rdx rcx sub,		\ rel32 = target - (r12+5)
+    1 [r12] rdx movl,
+    r12 5 #add,
+    >CALL [r13] r12 mov,	\ ; tail-call contract
+    rax -1 #mov,
     ret,
 
-\ create a new dictionary entry calls parse above
-def def  ( "name" -- )
-    offset parse #call,     \ call parse
-    [r14] r12 mov,          \ save xt in dict
-    rcx #IN [r13] mov,      \ load #IN
-    8 [r14] rcx mov,        \ save #IN in dict
-    rdx IN> [r13] mov,      \ load IN>
-    16 [r14] rdx mov,       \ save IN> in dict
-    >LAST [r13] r14 mov,    \ update >LAST to point at new entry
-    r14 24 add,             \ advance r14 past end
-    ret, 
+>ERROR :HEADER
+def error ( -- )
+    rax rax test,
+    offset quit #jg,		\ rax > 0: unknown token, quit
+    rax -8 [rbp] mov,		\ else drop the cell lookup pushed
+    rbp -8 #add,
+    ret,
+
 
 \ compile code
 def ,code ( n -- )
@@ -130,11 +259,16 @@ def ,code ( n -- )
     rbp -8 #add,
     ret,
 
-\ compile data
+\ append a cell to the data segment ('DATA + >DATA), then bump >DATA.  (r13 is
+\ the fixed header base, so we go through the 'DATA/>DATA fields, not r13 itself.)
 def ,data ( n -- )
-    0 [r13] rax mov,
-    r13 8 #add,
-    rax -8 [rbp] mov,	    \ compile drop
+    rcx 'DATA [r13] mov,	    \ rcx = data base
+    rdx >DATA [r13] mov,	    \ rdx = data offset
+    rcx rdx add,		    \ rcx = base + offset (target address)
+    0 [rcx] rax mov,		    \ *target = n
+    rdx 8 #add,			    \ offset += one cell
+    >DATA [r13] rdx mov,	    \ store the bumped offset back
+    rax -8 [rbp] mov,		    \ drop
     rbp -8 #add,
     ret,
 
@@ -143,6 +277,71 @@ def lit, ( n -- )
     0 [rbp] rax mov,	    \ compile push
     rbp 8 #add,
     rax swap #mov,          \ compile load current tos
+    ret,
+
+\ Compile a numeric literal: parse the token (at 'TIB+IN>, length #IN) as a
+\ decimal, a leading '-' decimal, or a leading '$' hex number; compile it with
+\ lit, and leave -1. leave 0 for an empty token, 1 if it is not a number.
+\ a hex letter (char > '9') does $df and (clear bit 5: a-f or A-F -> A-F) then
+\ 7 - ; then every digit does $30 - . a lone - or $ is a dictionary word, so
+\ lookup catches it before number, is reached.
+>NUMBER, :HEADER
+def number, ( -- flag )
+    r11 'TIB [r13] mov,
+    r9 IN> [r13] mov,
+    r11 r9 add,			\ r11 = token start
+    r10 #IN [r13] mov,
+    r10 r11 add,		\ r10 = token end
+    r11 r10 cmp,
+    1 #jne,			\ not empty: skip the ret
+    ret,			\ empty token: leave 0
+    rcx rcx xor,		\ accumulator = 0
+    r8 10 #mov,			\ base = 10
+    rdi rdi xor,		\ negative = 0
+    r9 r9 xor,
+    r9 0 [r11] movb,		\ first char
+    r9 $2d #cmp,
+    5 #je, patch		\ '-' : negative, advance past it
+    rdi 1 #mov,
+    r11 1 #add,
+    resolve
+    r9 r9 xor,
+    r9 0 [r11] movb,		\ (maybe new) first char
+    r9 $24 #cmp,
+    5 #je, patch		\ '$' : base 16, advance past it
+    r8 16 #mov,
+    r11 1 #add,
+    resolve
+    'c				\ DL: digit-loop top
+    r11 r10 cmp,
+    5 #jl, patch		\ more chars: continue; else loop done
+    r9 r9 xor,
+    r9 0 [r11] movb,		\ char
+    r9 $39 #cmp,
+    5 #jg, patch		\ > '9' (a letter): adjust
+    r9 $df #and,		\ clear bit 5: a-f or A-F -> A-F
+    r9 7 #sub,			\ close the gap above '9'
+    resolve
+    r9 $30 #sub,		\ - '0' : digits and bridged letters
+    r9 r8 cmp,
+    11 #jb,			\ digit < base: valid, skip the fail block
+    rax 1 #mov,			\ not a number
+    ret,
+    rax rcx mov,		\ acc
+    r8 mul,			\ acc * base   (rdx:rax)
+    rax r9 add,			\ + digit
+    rcx rax mov,		\ acc = acc*base + digit
+    r11 1 #add,			\ next char
+    'c 5 + - #jmp,		\ loop DL
+    resolve			\ loop done
+    rdi rdi test,
+    3 #jz,			\ not negative: skip the neg
+    rcx neg,			\ negate the accumulator
+    0 [rbp] rax mov,		\ push the value for lit,
+    rbp 8 #add,
+    rax rcx mov,
+    offset lit, #call,		\ compile a push of the value (consumes it)
+    rax -1 #mov,		\ leave -1 (compiled a literal)
     ret,
 
    
@@ -154,23 +353,394 @@ def immediate ( -- )
     >LAST [r13] rdx mov,
     ret,
 
-\ define a constant
-def constant ( n "name' -- )
+\ save the code cursor and point r12 at the scratch page
+def >scratch ( -- )
+    >SCRATCH [r13] r12 mov,	\ save the code cursor
+    r12 'SCRATCH [r13] mov,	\ r12 = scratch base
+    ret,
 
+\ plant ret at the fragment end, restore the code cursor, run the fragment
+def scratch> ( -- )
+    rcx $C3 #mov,
+    0 [r12] rcx movb,		\ ret, at the end of the fragment
+    r12 >SCRATCH [r13] mov,	\ r12 = saved code cursor
+    rdx 'SCRATCH [r13] mov,	\ rdx = scratch base to call
+    rcx rcx xor,
+    >SCRATCH [r13] rcx mov,	\ clear the saved cursor
+    rdx call,			\ run the fragment; emitters advance r12
+    ret,
 
-\ define a variable
-def value ( n "name' -- )
+\ redirect emission to scratch; idempotent while already diverted
+\ >SCRATCH is 0 in code, the saved code cursor while in scratch
+def [ ( -- )
+    rcx >SCRATCH [r13] mov,
+    rcx rcx test,
+    offset >scratch #jz,	\ in code: divert (tail)
+    ret,			\ already in scratch: leave the save alone
+immediate
 
+\ close the scratch fragment and run it; in a colon body there is none
+def ] ( -- )
+    rcx >SCRATCH [r13] mov,
+    rcx rcx test,
+    offset scratch> #jnz,	\ in scratch: run the fragment (tail)
+    ret,			\ colon body / not diverted: nothing to do
+immediate
 
-\ set a varaible
-def to ( n "name" -- _)
+\ emit an unnamed constant verb: push ; mov rax,n ; ret	 (19 bytes)
+def const, ( n -- )
+    rcx $08C5834800458948 #mov,	\ push:  mov [rbp],rax ; add rbp,8
+    0 [r12] rcx mov,
+    r12 8 #add,
+    rcx $B848 #mov,		\ mov rax, imm64   (opcode 48 B8)
+    0 [r12] rcx movl,
+    r12 2 #add,
+    0 [r12] rax mov,		\ the imm64 is n
+    r12 8 #add,
+    rcx $C3 #mov,		\ ret,
+    0 [r12] rcx movb,
+    r12 1 #add,
+    rax -8 [rbp] mov,		\ drop n
+    rbp -8 #add,
+    ret,
 
+\ data-relative fetch:  n = [r13+off]
+def @d ( off -- n )
+    rdx r13 mov,
+    rdx rax add,
+    rax 0 [rdx] mov,
+    ret,
 
-def [
+\ data-relative store:  [r13+off] = n
+def !d ( n off -- )
+    rdx r13 mov,
+    rdx rax add,		\ rdx = r13 + off
+    rax -8 [rbp] mov,		\ rax = n, drop off
+    rbp -8 #add,
+    0 [rdx] rax mov,		\ [r13+off] = n
+    rax -8 [rbp] mov,		\ drop n
+    rbp -8 #add,
+    ret,
 
+\ emit  call shadow ; jmp target   (10 bytes)
+def ,stub ( shadow target -- )
+    rcx $E8 #mov,
+    0 [r12] rcx movb,
+    rdx -8 [rbp] mov,		\ rdx = shadow
+    rcx r12 mov,
+    rcx 5 #add,
+    rdx rcx sub,		\ rel32 = shadow - (r12+5)
+    1 [r12] rdx movl,
+    r12 5 #add,
+    rcx $E9 #mov,
+    0 [r12] rcx movb,
+    rcx r12 mov,
+    rcx 5 #add,
+    rax rcx sub,		\ rel32 = target - (r12+5)
+    1 [r12] rax movl,
+    r12 5 #add,
+    rax -16 [rbp] mov,		\ drop shadow and target
+    rbp -16 #add,
+    ret,
 
-def ]
+\ write a dictionary entry at the code cursor (xt = r12); no mode change
+\ note: core.md documents  0 [r14]  and  r14 24 #add,  as the intended forms
+def entry, ( "name" -- )
+    offset parse #call,     \ call parse
+    [r14] r12 mov,          \ save xt in dict
+    rcx #IN [r13] mov,      \ load #IN
+    8 [r14] rcx mov,        \ save #IN in dict
+    rdx IN> [r13] mov,      \ load IN>
+    16 [r14] rdx mov,       \ save IN> in dict
+    >LAST [r13] r14 mov,    \ update >LAST to point at new entry
+    r14 24 add,             \ advance r14 past end
+    ret,
 
+\ begin a primitive definition: flush the previous body to code, record the
+\ entry, then reopen scratch so this body's mnemonics run and emit to code
+def def ( "name" -- )
+    offset ] #call,         \ flush pending fragment, r12 -> code cursor
+    offset entry, #call,    \ record the entry (xt = r12)
+    offset [ #call,         \ reopen scratch for the body
+    ret,
+immediate
 
-def :
+\ define a constant: a verb that pushes n
+def constant ( n "name" -- )
+    offset ] #call,		\ run the fragment: rax = n, r12 -> code
+    offset entry, #call,	\ parse the name, lay the entry (xt = r12)
+    offset const, #call,	\ emit  push ; mov rax,n ; ret   (consumes n)
+    offset [ #call,		\ reopen scratch
+    ret,
+immediate
+
+\ define a value: shadow (-- off) + get (call shadow ; jmp @d) + set (call shadow ; jmp !d)
+def value ( n "name" -- )
+    offset ] #call,		\ run the fragment: rax = n, r12 -> code
+    r10 >DATA [r13] mov,	\ off = data frontier
+    rdx r13 mov,
+    rdx r10 add,
+    0 [rdx] rax mov,		\ [r13+off] = n
+    rdx r10 mov,
+    rdx 8 #add,
+    >DATA [r13] rdx mov,	\ >DATA += 8
+    rax -8 [rbp] mov,		\ drop n
+    rbp -8 #add,
+
+    0 [rbp] rax mov,		\ push off
+    rbp 8 #add,
+    rax r10 mov,
+    offset const, #call,	\ 1) shadow: const, of off
+
+    offset entry, #call,	\ name the getter (xt = r12 = get stub)
+
+    rcx r12 mov,
+    rcx 19 #sub,		\ shadow is |const| bytes back
+    rdx ' @d #mov,
+    rdx rbx add,		\ @d absolute
+    0 [rbp] rax mov, rbp 8 #add, rax rcx mov,	\ push shadow
+    0 [rbp] rax mov, rbp 8 #add, rax rdx mov,	\ push @d
+    offset ,stub #call,		\ 2) get: call shadow ; jmp @d
+
+    rcx r12 mov,
+    rcx 29 #sub,		\ shadow is |const|+|get| bytes back
+    rdx ' !d #mov,
+    rdx rbx add,		\ !d absolute
+    0 [rbp] rax mov, rbp 8 #add, rax rcx mov,
+    0 [rbp] rax mov, rbp 8 #add, rax rdx mov,
+    offset ,stub #call,		\ 3) set: call shadow ; jmp !d
+
+    offset [ #call,		\ reopen scratch
+    ret,
+immediate
+
+\ here ( -- a ) : the current data frontier, absolute ('DATA + >DATA)
+def here ( -- a )
+    0 [rbp] rax mov, rbp 8 #add,	\ push
+    rax 'DATA [r13] mov,		\ data base
+    rcx >DATA [r13] mov,		\ data offset
+    rax rcx add,			\ here = base + offset
+    ret,
+
+\ allot ( n -- ) : advance here by n bytes (bump >DATA)
+def allot ( n -- )
+    >DATA [r13] rax add,		\ >DATA += n
+    rax -8 [rbp] mov, rbp -8 #add,	\ drop
+    ret,
+
+\ , ( n -- ) : compile a cell into the data segment at >DATA
+def , ( n -- )
+    offset ,data #jmp,			\ tail call: store n at here, bump >DATA
+
+\ >dfa ( off -- addr ) : a data-segment offset -> its live absolute address.
+\ the shared runtime for words made by create; rebase-safe, since 'DATA is read
+\ from the header rather than baked.
+def >dfa ( off -- addr )
+    rcx 'DATA [r13] mov,
+    rax rcx add,			\ addr = 'DATA[r13] + off
+    ret,
+
+\ create ( "name" -- ) : two parts (like value's getter) --
+\   1) lay a definition (ala def): an unnamed shadow const holding the current
+\      data offset, then the named stub  call shadow ; jmp >dfa
+\   2) >dfa is the shared xt that turns that offset into here's address
+\ so the created word returns its own data-field address, rebase-safe.
+def create ( "name" -- )
+    offset ] #call,			\ flush pending fragment, r12 -> code
+    0 [rbp] rax mov, rbp 8 #add, rax >DATA [r13] mov,	\ push off = >DATA (frontier)
+    offset const, #call,		\ shadow: unnamed const of off (19 bytes), consumes it
+    offset entry, #call,		\ name the stub (xt = r12)
+    rcx r12 mov, rcx 19 #sub,		\ shadow is |const,| = 19 bytes back
+    rdx ' >dfa #mov, rdx rbx add,	\ >dfa absolute
+    0 [rbp] rax mov, rbp 8 #add, rax rcx mov,	\ push shadow
+    0 [rbp] rax mov, rbp 8 #add, rax rdx mov,	\ push >dfa
+    offset ,stub #call,			\ stub: call shadow ; jmp >dfa
+    offset [ #call,			\ reopen scratch
+    ret,
+immediate
+
+\ variable ( "name" -- ) : create + reserve one cell
+def variable ( "name" -- )
+    offset create #call,		\ define the word (returns its data addr)
+    0 [rbp] rax mov, rbp 8 #add, rax 8 #mov,	\ push 8
+    offset allot #call,			\ reserve one cell
+    ret,
+immediate
+
+\ set a value: plant  call set  at the current cursor
+def to ( n "name" -- )
+    offset lookup #call,	\ rax = getter xt, 0 if unknown
+    \ todo: unknown name just quits for now; revisit error handling when we
+    \ todo: have real tooling. for bootstrap we trust the programmer not to
+    \ todo: 'to' an undefined name or a non-value, so this guard can even go.
+    rax rax test,
+    offset quit #jz,
+    rdx rax mov,
+    rdx rbx add,
+    rdx 10 #add,		\ setter = rbx + getter + |get|
+    rax -8 [rbp] mov,		\ drop the cell lookup pushed
+    rbp -8 #add,
+    rcx $E8 #mov,		\ plant  call setter  at r12
+    0 [r12] rcx movb,
+    rcx r12 mov,
+    rcx 5 #add,
+    rdx rcx sub,		\ rel32 = setter - (r12+5)
+    1 [r12] rdx movl,
+    r12 5 #add,
+    ret,
+immediate
+
+\ begin a colon definition: flush to code, then record the entry.
+\ no [ , so the body compiles straight into code until the next : / def / [
+def : ( "name" -- )
+    offset ] #call,		\ run any pending fragment, r12 -> code
+    offset entry, #call,	\ parse the name, lay the entry (xt = r12)
+    ret,
+immediate
+
+\ rewrite the preceding call (E8) as a jmp (E9): a tail call
+\ compile, owes us  >CALL [r13] r12 mov,  after each call it plants
+def tailcall ( -- )
+    rcx $E9 #mov,
+    -5 [r12] rcx movb,		\ [r12-5] = E9
+    rcx rcx xor,
+    >CALL [r13] rcx mov,	\ consume it; a following ; must not re-fire
+    ret,
+
+\ end a definition point: a return, or a tail call if a call came last.
+\ does not shift scratch/code mode; a definition may hold several ;
+def ; ( -- )
+    rcx >CALL [r13] mov,
+    r12 rcx cmp,		\ nothing emitted since the last call?
+    offset tailcall #jz,	\ yes: turn that call into a jmp (tail)
+    rcx $C3 #mov,		\ no: plant a ret
+    0 [r12] rcx movb,
+    r12 1 #add,
+    ret,
+immediate
+
+\ tick: parse the next word and leave its xt (0 if not found) -- i.e. lookup.
+\ non-immediate; used by compile-time words such as offset.
+def ' ( "name" -- xt )
+    offset lookup #jmp,		\ tail call: parse + search + push xt
+
+\ immediate tick: compile the next word's xt as a literal into the definition
+def ['] ( "name" -- )
+    offset lookup #call,	\ xt on tos (old tos pushed below)
+    offset lit, #call,		\ compile a push of xt; consumes it
+    ret,
+immediate
+
+\ s" ( "ccc<quote>" -- ) : compile a push of ( addr len ) for the text up to the
+\ closing ".  string start = 'TIB + >IN + 1 (past the one delimiter space).  if
+\ source-resident -- (addr - 'SOURCE) u< #SOURCE -- the address is used in place
+\ (the source segment persists at run time); otherwise the input is transient
+\ (scratch), so the bytes are copied to the data segment (at here, bumping >DATA)
+\ and that copy's address is used.  emits two lit, pushes.  modeled on parse's
+\ scan loop ( 'c loop top, 5 #jCC, patch breaks, resolve after ).
+def s" ( -- )
+    r9 >IN [r13] mov, r9 1 #add,		\ r9 = start offset (skip the delimiter space)
+    r8 'TIB [r13] mov, r8 r9 add,		\ r8 = addr (absolute string start)  [keep]
+    r11 r8 mov,					\ r11 = scan ptr
+    rdx 'TIB [r13] mov, rcx #TIB [r13] mov, rdx rcx add,	\ rdx = 'TIB + #TIB (end bound)
+    'c						\ SCAN loop top
+    r11 rdx cmp, 5 #jb, patch			\ ptr < end: continue, else break
+    rcx rcx xor, rcx 0 [r11] movb,		\ rcx = *ptr
+    rcx $22 #cmp, 5 #jne, patch			\ byte <> '"' : continue, else break
+    r11 1 #add, 'c 5 + - #jmp,			\ advance, loop
+    resolve					\ quote break lands here
+    resolve					\ end break lands here
+    r10 r11 mov, r10 r8 sub,			\ r10 = len  [keep]
+    rdx r11 mov, r9 'TIB [r13] mov, rdx r9 sub, rdx 1 #add,	\ offset past the quote
+    >IN [r13] rdx mov,				\ advance >IN past the closing quote
+    r9 'SOURCE [r13] mov,
+    rdx r8 mov, rdx r9 sub,			\ rdx = addr - 'SOURCE
+    r9 #SOURCE [r13] mov,
+    rdx r9 cmp, 5 #jae, patch			\ scratch (u>=): copy; source (u<): skip copy
+    rsi r8 mov,					\ src = addr
+    rdi 'DATA [r13] mov, rdx >DATA [r13] mov, rdi rdx add,	\ rdi = here
+    r8 rdi mov,					\ addr := here (the data copy)
+    rdx r10 add, >DATA [r13] rdx mov,		\ >DATA += len
+    rcx r10 mov, cld, repe, movsb,		\ copy len bytes (rep movsb)
+    resolve					\ source-resident lands here
+    0 [rbp] rax mov, rbp 8 #add, rax r10 mov,	\ push len
+    0 [rbp] rax mov, rbp 8 #add, rax r8 mov,	\ push addr
+    offset lit, #call,				\ compile a push of addr
+    offset lit, #call,				\ compile a push of len
+    ret,
+immediate
+
+\ token ( -- addr len ) : parse the next blank-delimited word, push its address
+\ ('TIB + IN>) and length (#IN).  parse leaves the data stack alone.
+def token ( -- addr len )
+    offset parse #call,
+    0 [rbp] rax mov, rbp 8 #add,		\ push (save old tos)
+    rax 'TIB [r13] mov, rcx IN> [r13] mov, rax rcx add,	\ addr = 'TIB + IN>
+    0 [rbp] rax mov, rbp 8 #add,		\ push addr
+    rax #IN [r13] mov,				\ len = #IN
+    ret,
+
+\ parse-name ( -- addr len ) : same as token
+def parse-name ( -- addr len )
+    offset token #jmp,
+
+\ [char] ( "c" -- ) : compile a push of the next word's first character
+def [char] ( "c" -- )
+    offset parse #call,
+    rdx 'TIB [r13] mov, rcx IN> [r13] mov, rdx rcx add,	\ rdx = token address
+    0 [rbp] rax mov, rbp 8 #add,		\ push (save old tos)
+    rax rax xor, rax 0 [rdx] movb,		\ rax = first char (zero-extended)
+    offset lit, #jmp,				\ compile a push of the char (tail call)
+immediate
+
+\ compare ( a1 u1 a2 u2 -- n ) : lexicographic string compare -> -1 / 0 / 1.
+\ compares min(u1,u2) bytes (repe cmpsb); on a tie, the shorter string is less.
+def compare ( a1 u1 a2 u2 -- n )
+    r9  rax mov,				\ r9 = u2
+    rdi -8 [rbp] mov,				\ rdi = a2
+    r8  -16 [rbp] mov,				\ r8 = u1
+    rsi -24 [rbp] mov,				\ rsi = a1
+    rdx r8 mov, rdx r9 sub,			\ rdx = u1 - u2  (length-diff fallback)
+    rcx r8 mov, r8 r9 cmp, 3 #jle, rcx r9 mov,	\ rcx = min(u1,u2)
+    rax rax xor,				\ byte-diff default 0 (covers min==0)
+    rcx rcx test, 5 #jne, patch			\ min != 0: compare bytes; else skip
+    cld, repe, cmpsb,
+    rax rax xor, r10 r10 xor,
+    rax -1 [rsi] movb, r10 -1 [rdi] movb, rax r10 sub,	\ rax = b1 - b2 (at the mismatch)
+    resolve					\ min==0 lands here (rax = 0)
+    rax rax test, 3 #jne, rax rdx mov,		\ byte-diff==0 -> fall back to length diff
+    r10 rax mov, r10 63 #sar, r10 1 #or,	\ r10 = (diff>>63)|1  = -1 or 1
+    rax rax test, 3 #je, rax r10 mov,		\ diff != 0 -> take the sign; else leave 0
+    rbp -24 #add,				\ drop 3 arg cells; n in rax (tos)
+    ret,
+
+\ number? ( a u -- n flag ) : parse a (optionally signed) decimal.  flag = -1 and
+\ n = value on success, else flag = 0 (n = 0).  no base support -- decimal only.
+\ the fail exits are inline early rets (skipped by a fixed-size jump), like
+\ number,, so the only patch/resolve pairs ('-' skip, loop-bound) don't interleave.
+def number? ( a u -- n flag )
+    r11 -8 [rbp] mov,				\ r11 = a (start)
+    r10 rax mov, r10 r11 add,			\ r10 = a + u (end)
+    rcx rcx xor,				\ acc = 0
+    rdi rdi xor,				\ negative = 0
+    r11 r10 cmp, 8 #jne,			\ empty -> FAIL (skip the 8-byte fail block if not)
+    rax rax xor, rax -8 [rbp] mov, ret,		\ FAIL: n=0 flag=0
+    r9 r9 xor, r9 0 [r11] movb,			\ first char
+    r9 $2d #cmp, 5 #je, patch			\ '-' : negative + advance; else skip
+    rdi 1 #mov, r11 1 #add,
+    resolve
+    'c						\ digit-loop top
+    r11 r10 cmp, 5 #jb, patch			\ ptr < end: continue; else loop done
+    r9 r9 xor, r9 0 [r11] movb,			\ char
+    r9 $30 #sub,				\ - '0'
+    r9 10 #cmp, 8 #jb,				\ digit 0..9 (unsigned <10): continue; else FAIL
+    rax rax xor, rax -8 [rbp] mov, ret,		\ FAIL: not a decimal digit
+    rax rcx mov, r8 10 #mov, r8 mul, rax r9 add, rcx rax mov,	\ acc = acc*10 + digit
+    r11 1 #add,
+    'c 5 + - #jmp,				\ loop
+    resolve					\ loop done (success)
+    rdi rdi test, 3 #jz, rcx neg,		\ negative -> negate acc
+    rcx -8 [rbp] mov,				\ n (nos) = acc
+    rax -1 #mov,				\ flag (tos) = -1
+    ret,
 
