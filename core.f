@@ -4,9 +4,11 @@
 
 \ initialize all of the variables and call main
 def start
-    org,			\ rbx = code-segment base (lea rbx,[rip-7])
+    org,			\ rbx = code-segment base, even when start is not first
     r13 rbx mov,
     r13 |HDROFF| #add,	\ r13 = header = code base + |HDROFF| (position-independent)
+    rax 0 [rsp] mov, ARGC [r13] rax mov,
+    rcx 8 [rsp] lea, ARGV [r13] rcx mov,
     rsp RS0 [r13] mov,
     rbp DS0 [r13] mov,
     r12 'CODE [r13] mov,
@@ -15,6 +17,43 @@ def start
     rdx 'MAIN [r13] mov,
     rdx rbx add,
     rdx call,
+    'c 1 + 0 #jmp,         \ main returning continues at quit (patched below)
+
+def code-origin ( -- a )
+    0 [rbp] rax mov, rbp 8 #add, rax rbx mov,
+    ret,
+
+\ While rebuilding, emission belongs to the new image. Otherwise its origin
+\ is the current image's runtime base. Used only to calculate org,'s offset.
+def assembly-origin ( -- a )
+    0 [rbp] rax mov, rbp 8 #add, rax BUILD-CODE [r13] mov,
+    rax rax test, 3 #jnz, rax rbx mov,
+    ret,
+
+\ save the code cursor and point r12 at the scratch page
+def >scratch ( -- )
+    rcx >SCRATCH [r13] mov, rcx rcx test,
+    1 #jz, ret,
+    >SCRATCH [r13] r12 mov,	\ save the code cursor
+    r12 'SCRATCH [r13] mov,	\ r12 = scratch base
+    ret,
+
+\ plant ret at the fragment end, restore the code cursor, run the fragment
+def scratch> ( -- )
+    rcx >SCRATCH [r13] mov, rcx rcx test,
+    1 #jnz, ret,
+    rcx $C3 #mov,
+    0 [r12] rcx movb,		\ ret, at the end of the fragment
+    r12 >SCRATCH [r13] mov,	\ r12 = saved code cursor
+    rdx 'SCRATCH [r13] mov,	\ rdx = scratch base to call
+    rcx rcx xor,
+    >SCRATCH [r13] rcx mov,	\ clear the saved cursor
+    rdx call,			\ run the fragment; emitters advance r12
+    ret,
+
+\ Resolve the startup continuation after the scratch helpers. The reference
+\ lives on the assembler data stack, so it survives scratch fragment returns.
+'c over 4 + - swap code-origin + imm32!
 
 \ reset stack pointers, accept words eval loop
 def quit ( -- )
@@ -23,6 +62,10 @@ def quit ( -- )
     rbp DS0 [r13] mov,
 
     def refill
+        rcx COLON-OPEN [r13] mov, rcx rcx test, 5 #jnz,
+        offset >scratch #call,  \ start scratch unless a colon body continues
+        \ The reader returns a length in tos; preserve the fragment result.
+        0 [rbp] rax mov, rbp 8 #add,
         \ read input
         rdx >ACCEPT [r13] mov,	\ load 'ACCEPT xt
         rdx rbx add,		\ compute absolute addr
@@ -31,6 +74,8 @@ def quit ( -- )
         offset6 quit #je,       \ nothing to read: reset and wait
         \ todo: at end of source, revector >ACCEPT to an accept that waits on a
         \ todo: UI input buffer, instead of quit re-reading the same source
+
+        rax -8 [rbp] mov, rbp -8 #add,
 
     \ lookup words and eval loop
     def eval
@@ -57,25 +102,45 @@ def quit ( -- )
     \ check if end of the input buffer
     rcx >IN [r13] mov,	\ load >IN
     rdx #TIB [r13] mov,	\ load #TIB
-    rcx rdx #cmp,
+    rcx rdx cmp,
     offset6 eval #jl,	\ eval next word if >IN < #TIB
+    offset scratch> #call,   \ the input boundary closes and runs scratch
+    rcx 320 [r13] mov, rcx rcx test, 7 #jz,
+    248 [r13] rcx mov,
+    rcx 328 [r13] mov, rcx rcx test, 7 #jz,
+    256 [r13] rcx mov,
+    rcx 336 [r13] mov, rcx rcx test, 7 #jz,
+    264 [r13] rcx mov,
+    rcx 344 [r13] mov, rcx rcx test, 7 #jz,
+    272 [r13] rcx mov,
+    rcx 352 [r13] mov, rcx rcx test, 7 #jz,
+    280 [r13] rcx mov,
+    rcx 360 [r13] mov, rcx rcx test, 7 #jz,
+    288 [r13] rcx mov,
+    rcx rcx xor,
+    320 [r13] rcx mov,
+    328 [r13] rcx mov,
+    336 [r13] rcx mov,
+    344 [r13] rcx mov,
+    352 [r13] rcx mov,
+    360 [r13] rcx mov,
     offset refill #jmp,
 
 
 \ publish the code cursor (r12 - rbx, an org-relative xt) into header field n,
-\ then drop n.  used as  >ACCEPT :HEADER  before  def accept , and likewise for
-\ the other hooks.  todo (self-host): wrap with ] / [ so the scratch reader can
-\ run it; under the cross-compile the field offset is already on the stack.
+\ then drop n. Used as >ACCEPT :HEADER before def accept. Hooks stay pending
+\ until the input boundary, so dispatch never enters an unfinished body. An
+\ ordinary emitter runs in the enclosing scratch fragment with its operand.
 def :HEADER ( n -- )
     rdx r12 mov,
     rdx rbx sub,		\ rdx = r12 - rbx  (the next word's xt)
     rcx r13 mov,
-    rcx rax add,		\ rcx = r13 + n   (n = the header field offset)
-    0 [rcx] rdx mov,		\ [r13 + n] = org-relative cursor
+    rcx rax add,
+    rcx 72 #add,            \ stage hooks until the input buffer completes
+    0 [rcx] rdx mov,		\ pending hook = org-relative cursor
     rax -8 [rbp] mov,		\ drop n
     rbp -8 #add,
     ret,
-immediate
 
 \ the vectored reader. no syscall: input is already resident. this variant
 \ points 'TIB at the source segment; other variants point it at a UI input
@@ -124,7 +189,7 @@ def parse ( "name" -- )
     resolve				\ newline-skip lands here
     rcx 1 #add,
     >IN [r13] rcx mov,			\ >IN++
-    'c 5 + - #jmp,			\ loop back to L1
+    rot 'c 5 + - #jmp,			\ loop back to L1
     resolve				\ word-start break lands here
     resolve				\ input-exhausted break lands here
     \ --- IN> = >IN (word start) ---
@@ -144,7 +209,7 @@ def parse ( "name" -- )
     5 #jg, patch			\ byte > 32: continue, else break (word end)
     rcx 1 #add,
     >IN [r13] rcx mov,			\ >IN++
-    'c 5 + - #jmp,			\ loop back to L2
+    rot 'c 5 + - #jmp,			\ loop back to L2
     resolve				\ word-end break lands here
     resolve				\ end-of-input break lands here
     \ --- #IN = >IN - IN> ---
@@ -168,11 +233,11 @@ def lookup ( -- xt )
     'c					\ SL: search-loop top (compile-time data stack)
     rcx 0 [rdx] mov,			\ entry xt
     rcx rcx test,
-    5 #jnz, patch			\ xt != 0: examine; else entry 0 -> not found (RS: nf)
+    5 #jnz, patch			\ xt != 0: examine; else entry 0 -> not found (refs: nf)
     rcx 8 [rdx] mov,			\ entry length
     r10 #IN [r13] mov,
     rcx r10 cmp,
-    5 #je, patch			\ len == #IN: compare bytes; else skip compare (RS: nf lm)
+    5 #je, patch			\ len == #IN: compare bytes; else skip compare (refs: nf lm)
     rsi 'TIB [r13] mov,
     r8 IN> [r13] mov,
     rsi r8 add,				\ rsi = 'TIB + IN>        (the token)
@@ -184,9 +249,9 @@ def lookup ( -- xt )
     resolve				\ length-mismatch lands here (ZF = 0)
     9 #jnz,				\ no match: skip the 9-byte found block
     rax 0 [rdx] mov,			\ match: xt = entry xt  (4 bytes)
-    patch				\ match: jump to the end (5 bytes) (RS: nf fd)
+    patch				\ match: jump to the end (5 bytes) (refs: nf fd)
     rdx 24 #sub,			\ next entry (down toward 'DICT)
-    'c 5 + - #jmp,			\ loop back to SL
+    rot 'c 5 + - #jmp,			\ loop back to SL
     resolve				\ fd: match -> end
     resolve				\ nf: not found -> end
     ret,
@@ -275,9 +340,12 @@ def ,data ( n -- )
 
 \ convert to literal
 def lit, ( n -- )
-    0 [rbp] rax mov,	    \ compile push
-    rbp 8 #add,
-    rax swap #mov,          \ compile load current tos
+    rcx $08C5834800458948 #mov, \ mov [rbp],rax ; add rbp,8
+    0 [r12] rcx mov, r12 8 #add,
+    rcx $B848 #mov,            \ mov rax,imm64
+    0 [r12] rcx movl, r12 2 #add,
+    0 [r12] rax mov, r12 8 #add,
+    rax -8 [rbp] mov, rbp -8 #add, \ consume the compiler operand
     ret,
 
 \ Compile a numeric literal: parse the token (at 'TIB+IN>, length #IN) as a
@@ -287,7 +355,10 @@ def lit, ( n -- )
 \ 7 - ; then every digit does $30 - . a lone - or $ is a dictionary word, so
 \ lookup catches it before number, is reached.
 >NUMBER, :HEADER
-def number, ( -- flag )
+def number, ( xt -- flag )
+    rax rax test,
+    1 #jz,                    \ only an unresolved lookup is numeric
+    ret,
     r11 'TIB [r13] mov,
     r9 IN> [r13] mov,
     r11 r9 add,			\ r11 = token start
@@ -333,7 +404,7 @@ def number, ( -- flag )
     rax r9 add,			\ + digit
     rcx rax mov,		\ acc = acc*base + digit
     r11 1 #add,			\ next char
-    'c 5 + - #jmp,		\ loop DL
+    swap 'c 5 + - #jmp,		\ loop DL
     resolve			\ loop done
     rdi rdi test,
     3 #jz,			\ not negative: skip the neg
@@ -348,28 +419,21 @@ def number, ( -- flag )
    
 
 \ set immediate
-def immediate ( -- )
+def mark-immediate ( -- )
+    offset scratch> #call,  \ finish a pending primitive body before marking it
     rdx >LAST [r13] mov,
-    rdx neg,
-    >LAST [r13] rdx mov,
-    ret,
+    rcx 0 [rdx] mov,
+    rcx rcx test,
+    3 #js,                    \ marking twice is harmless
+    rcx neg,
+    0 [rdx] rcx mov,
+    offset >scratch #jmp,
+immediate
 
-\ save the code cursor and point r12 at the scratch page
-def >scratch ( -- )
-    >SCRATCH [r13] r12 mov,	\ save the code cursor
-    r12 'SCRATCH [r13] mov,	\ r12 = scratch base
-    ret,
-
-\ plant ret at the fragment end, restore the code cursor, run the fragment
-def scratch> ( -- )
-    rcx $C3 #mov,
-    0 [r12] rcx movb,		\ ret, at the end of the fragment
-    r12 >SCRATCH [r13] mov,	\ r12 = saved code cursor
-    rdx 'SCRATCH [r13] mov,	\ rdx = scratch base to call
-    rcx rcx xor,
-    >SCRATCH [r13] rcx mov,	\ clear the saved cursor
-    rdx call,			\ run the fragment; emitters advance r12
-    ret,
+\ A stable marker lets immediate redefine itself without calling an unfinished body.
+def immediate ( -- )
+    offset mark-immediate #jmp,
+mark-immediate
 
 \ redirect emission to scratch; idempotent while already diverted
 \ >SCRATCH is 0 in code, the saved code cursor while in scratch
@@ -444,40 +508,47 @@ def ,stub ( shadow target -- )
     rbp -16 #add,
     ret,
 
-\ write a dictionary entry at the code cursor (xt = r12); no mode change
-\ note: core.md documents  0 [r14]  and  r14 24 #add,  as the intended forms
+\ Record an org-relative xt; >LAST is an absolute dictionary address.
 def entry, ( "name" -- )
     offset parse #call,     \ call parse
-    [r14] r12 mov,          \ save xt in dict
+    rcx r12 mov, rcx rbx sub,
+    0 [r14] rcx mov,        \ save relative xt in dict
     rcx #IN [r13] mov,      \ load #IN
     8 [r14] rcx mov,        \ save #IN in dict
-    rdx IN> [r13] mov,      \ load IN>
+    rdx IN> [r13] mov,
+    rcx 'TIB [r13] mov, rdx rcx add,
+    rcx 'SOURCE [r13] mov, rdx rcx sub, \ name offset is source-relative
     16 [r14] rdx mov,       \ save IN> in dict
-    >LAST [r13] r14 mov,    \ update >LAST to point at new entry
-    r14 24 add,             \ advance r14 past end
+    >LAST [r13] r14 mov,    \ visible now, including to recursive compilation
+    r14 24 #add,             \ advance r14 past end
     ret,
 
 \ begin a primitive definition: flush the previous body to code, record the
 \ entry, then reopen scratch so this body's mnemonics run and emit to code
 def def ( "name" -- )
-    offset ] #call,         \ flush pending fragment, r12 -> code cursor
+    offset scratch> #call,         \ flush pending fragment, r12 -> code cursor
     offset entry, #call,    \ record the entry (xt = r12)
-    offset [ #call,         \ reopen scratch for the body
+    offset >scratch #call,         \ reopen scratch for the body
     ret,
 immediate
 
 \ define a constant: a verb that pushes n
 def constant ( n "name" -- )
-    offset ] #call,		\ run the fragment: rax = n, r12 -> code
+    offset scratch> #call,		\ run the fragment: rax = n, r12 -> code
     offset entry, #call,	\ parse the name, lay the entry (xt = r12)
     offset const, #call,	\ emit  push ; mov rax,n ; ret   (consumes n)
-    offset [ #call,		\ reopen scratch
+    offset >scratch #call,		\ reopen scratch
     ret,
+immediate
+
+\ const is the spelling shared by the host and target constant sources.
+def const ( n "name" -- )
+    offset constant #jmp,
 immediate
 
 \ define a value: shadow (-- off) + get (call shadow ; jmp @d) + set (call shadow ; jmp !d)
 def value ( n "name" -- )
-    offset ] #call,		\ run the fragment: rax = n, r12 -> code
+    offset scratch> #call,		\ run the fragment: rax = n, r12 -> code
     r10 >DATA [r13] mov,	\ off = data frontier
     rdx r13 mov,
     rdx r10 add,
@@ -497,21 +568,19 @@ def value ( n "name" -- )
 
     rcx r12 mov,
     rcx 19 #sub,		\ shadow is |const| bytes back
-    rdx ' @d #mov,
-    rdx rbx add,		\ @d absolute
+    rdx offset7 @d #lea,		\ @d absolute
     0 [rbp] rax mov, rbp 8 #add, rax rcx mov,	\ push shadow
     0 [rbp] rax mov, rbp 8 #add, rax rdx mov,	\ push @d
     offset ,stub #call,		\ 2) get: call shadow ; jmp @d
 
     rcx r12 mov,
     rcx 29 #sub,		\ shadow is |const|+|get| bytes back
-    rdx ' !d #mov,
-    rdx rbx add,		\ !d absolute
+    rdx offset7 !d #lea,		\ !d absolute
     0 [rbp] rax mov, rbp 8 #add, rax rcx mov,
     0 [rbp] rax mov, rbp 8 #add, rax rdx mov,
     offset ,stub #call,		\ 3) set: call shadow ; jmp !d
 
-    offset [ #call,		\ reopen scratch
+    offset >scratch #call,		\ reopen scratch
     ret,
 immediate
 
@@ -547,16 +616,16 @@ def >dfa ( off -- addr )
 \   2) >dfa is the shared xt that turns that offset into here's address
 \ so the created word returns its own data-field address, rebase-safe.
 def create ( "name" -- )
-    offset ] #call,			\ flush pending fragment, r12 -> code
+    offset scratch> #call,			\ flush pending fragment, r12 -> code
     0 [rbp] rax mov, rbp 8 #add, rax >DATA [r13] mov,	\ push off = >DATA (frontier)
     offset const, #call,		\ shadow: unnamed const of off (19 bytes), consumes it
     offset entry, #call,		\ name the stub (xt = r12)
     rcx r12 mov, rcx 19 #sub,		\ shadow is |const,| = 19 bytes back
-    rdx ' >dfa #mov, rdx rbx add,	\ >dfa absolute
+    rdx offset7 >dfa #lea,	\ >dfa absolute
     0 [rbp] rax mov, rbp 8 #add, rax rcx mov,	\ push shadow
     0 [rbp] rax mov, rbp 8 #add, rax rdx mov,	\ push >dfa
     offset ,stub #call,			\ stub: call shadow ; jmp >dfa
-    offset [ #call,			\ reopen scratch
+    offset >scratch #call,			\ reopen scratch
     ret,
 immediate
 
@@ -591,11 +660,11 @@ def to ( n "name" -- )
     ret,
 immediate
 
-\ begin a colon definition: flush to code, then record the entry.
-\ no [ , so the body compiles straight into code until the next : / def / [
+\ Begin a colon definition in permanent code; ; closes it and resumes scratch.
 def : ( "name" -- )
-    offset ] #call,		\ run any pending fragment, r12 -> code
+    offset scratch> #call,		\ run any pending fragment, r12 -> code
     offset entry, #call,	\ parse the name, lay the entry (xt = r12)
+    rcx 1 #mov, COLON-OPEN [r13] rcx mov,
     ret,
 immediate
 
@@ -608,16 +677,14 @@ def tailcall ( -- )
     >CALL [r13] rcx mov,	\ consume it; a following ; must not re-fire
     ret,
 
-\ end a definition point: a return, or a tail call if a call came last.
-\ does not shift scratch/code mode; a definition may hold several ;
+\ Close the definition and resume input compilation in scratch. Always emit
+\ ret: a branch may target the end even when the last instruction was a call.
 def ; ( -- )
-    rcx >CALL [r13] mov,
-    r12 rcx cmp,		\ nothing emitted since the last call?
-    offset6 tailcall #jz,	\ yes: turn that call into a jmp (tail)
-    rcx $C3 #mov,		\ no: plant a ret
+    rcx rcx xor, COLON-OPEN [r13] rcx mov,
+    rcx $C3 #mov,
     0 [r12] rcx movb,
     r12 1 #add,
-    ret,
+    offset >scratch #jmp,
 immediate
 
 \ tick: parse the next word and leave its xt (0 if not found) -- i.e. lookup.
@@ -625,19 +692,47 @@ immediate
 def ' ( "name" -- xt )
     offset lookup #jmp,		\ tail call: parse + search + push xt
 
+\ Capture code references relative to RIP, then recover the signed xt using
+\ the runtime code base. Moving the image preserves the instruction bytes.
+def lit-xt, ( xt -- )
+    \ Remember the sign; RIP-relative LEA names the absolute code address.
+    r8 rax mov, r8 63 #sar,
+    rdx rax mov, rdx rdx test, 3 #jns, rdx neg,
+    rdx rbx add,
+    rcx $08C5834800458948 #mov, 0 [r12] rcx mov, r12 8 #add, \ push old rax
+    rcx $058D48 #mov, 0 [r12] rcx movl, r12 3 #add,         \ lea rax,[rip+disp32]
+    rdx r12 sub, rdx 4 #sub, 0 [r12] rdx movl, r12 4 #add,
+    rcx $D82948 #mov, 0 [r12] rcx movl, r12 3 #add,         \ sub rax,rbx -> xt
+    r8 r8 test, 5 #jnz, patch
+    rcx $D8F748 #mov, 0 [r12] rcx movl, r12 3 #add,         \ neg rax if immediate
+    resolve
+    rax -8 [rbp] mov, rbp -8 #add,
+    ret,
+
 \ immediate tick: compile the next word's xt as a literal into the definition
 def ['] ( "name" -- )
     offset lookup #call,	\ xt on tos (old tos pushed below)
-    offset lit, #call,		\ compile a push of xt; consumes it
+    offset lit-xt, #call,		\ compile a push of xt; consumes it
     ret,
 immediate
+
+\ Compile an image address as an offset from the runtime code base. Source
+\ and data keep their layout relative to code, including during a rebuild.
+def lit-address, ( a -- )
+    rdx rax mov, rdx rbx sub,
+    rcx $08C5834800458948 #mov, 0 [r12] rcx mov, r12 8 #add, \ push old rax
+    rcx $838D48 #mov, 0 [r12] rcx movl, r12 3 #add,         \ lea rax,[rbx+disp32]
+    0 [r12] rdx movl, r12 4 #add,
+    rax -8 [rbp] mov, rbp -8 #add,
+    ret,
 
 \ s" ( "ccc<quote>" -- ) : compile a push of ( addr len ) for the text up to the
 \ closing ".  string start = 'TIB + >IN + 1 (past the one delimiter space).  if
 \ source-resident -- (addr - 'SOURCE) u< #SOURCE -- the address is used in place
 \ (the source segment persists at run time); otherwise the input is transient
 \ (scratch), so the bytes are copied to the data segment (at here, bumping >DATA)
-\ and that copy's address is used.  emits two lit, pushes.  modeled on parse's
+\ and that copy's address is used. Emits an image-relative address and length.
+\ Modeled on parse's
 \ scan loop ( 'c loop top, 5 #jCC, patch breaks, resolve after ).
 def s" ( -- )
     r9 >IN [r13] mov, r9 1 #add,		\ r9 = start offset (skip the delimiter space)
@@ -648,7 +743,7 @@ def s" ( -- )
     r11 rdx cmp, 5 #jb, patch			\ ptr < end: continue, else break
     rcx rcx xor, rcx 0 [r11] movb,		\ rcx = *ptr
     rcx $22 #cmp, 5 #jne, patch			\ byte <> '"' : continue, else break
-    r11 1 #add, 'c 5 + - #jmp,			\ advance, loop
+    r11 1 #add, rot 'c 5 + - #jmp,			\ advance, loop
     resolve					\ quote break lands here
     resolve					\ end break lands here
     r10 r11 mov, r10 r8 sub,			\ r10 = len  [keep]
@@ -666,7 +761,7 @@ def s" ( -- )
     resolve					\ source-resident lands here
     0 [rbp] rax mov, rbp 8 #add, rax r10 mov,	\ push len
     0 [rbp] rax mov, rbp 8 #add, rax r8 mov,	\ push addr
-    offset lit, #call,				\ compile a push of addr
+    offset lit-address, #call,			\ compile a push of image-relative addr
     offset lit, #call,				\ compile a push of len
     ret,
 immediate
@@ -738,7 +833,7 @@ def number? ( a u -- n flag )
     rax rax xor, rax -8 [rbp] mov, ret,		\ FAIL: not a decimal digit
     rax rcx mov, r8 10 #mov, r8 mul, rax r9 add, rcx rax mov,	\ acc = acc*10 + digit
     r11 1 #add,
-    'c 5 + - #jmp,				\ loop
+    swap 'c 5 + - #jmp,				\ loop
     resolve					\ loop done (success)
     rdi rdi test, 3 #jz, rcx neg,		\ negative -> negate acc
     rcx -8 [rbp] mov,				\ n (nos) = acc
@@ -752,12 +847,9 @@ def number? ( a u -- n flag )
 \ copies, so the target core must already provide them (see words.txt).  They are
 \ immediate compiling words: running one writes machine code straight to the code
 \ cursor r12 (as const, / ,stub do) and keeps the forward/back ref on the data
-\ stack across the eval loop.  The emitted bytes are identical to asm.f's versions
-\ (verified against the host assembler); only the ref bookkeeping differs (data
-\ stack here vs return stack in asm.f), which is invisible to the compiled output.
-\
-\ asm.f redefines these later (return-stack form); in the target that redefinition
-\ simply shadows these -- both emit the same code.
+\ stack across the eval loop. References are absolute addresses, matching the
+\ shared assembler's mark/resolve convention. asm.f replaces these bootstrap
+\ implementations without changing the reference representation.
 \ ============================================================================
 
 \ if ( -- ref ) : drop the flag; jz past the true branch; leave the jz ref
@@ -789,9 +881,9 @@ def else ( ref1 -- ref2 )
     ret,
 immediate
 
-\ do ( limit index -- ) : move the pair to the return stack; mark the loop top
+\ do ( -- ref ) : emit moving runtime (limit index) to the return stack; mark the body
 \ emits: 48 8B 4D F8  51  50  48 8B 45 F0  48 83 C5 F0
-def do ( limit index -- )
+def do ( -- ref )
     rcx $F84D8B48 #mov, 0 [r12] rcx movl, r12 4 #add,	\ mov rcx,[rbp-8]
     rcx $8B485051 #mov, 0 [r12] rcx movl, r12 4 #add,	\ push rcx; push rax; (mov..)
     rcx $8348F045 #mov, 0 [r12] rcx movl, r12 4 #add,	\ mov rax,[rbp-16]; (add..)
@@ -819,3 +911,133 @@ def loop ( ref -- )
     ret,
 immediate
 
+
+\ Comments consume source during compilation, including in scratch fragments.
+def \ ( "rest-of-line" -- )
+    rcx >IN [r13] mov,
+    'c
+    rdx #TIB [r13] mov, rcx rdx cmp, 5 #jl, patch
+    r11 'TIB [r13] mov, r11 rcx add,
+    r10 r10 xor, r10 0 [r11] movb,
+    rcx 1 #add,
+    r10 10 #cmp, 5 #jne, patch
+    rot 'c 5 + - #jmp,
+    resolve resolve
+    >IN [r13] rcx mov,
+    ret,
+immediate
+
+def ( \ consume through the closing parenthesis
+    rcx >IN [r13] mov,
+    'c
+    rdx #TIB [r13] mov, rcx rdx cmp, 5 #jl, patch
+    r11 'TIB [r13] mov, r11 rcx add,
+    r10 r10 xor, r10 0 [r11] movb,
+    rcx 1 #add,
+    r10 41 #cmp, 5 #jne, patch
+    rot 'c 5 + - #jmp,
+    resolve resolve
+    >IN [r13] rcx mov,
+    ret,
+immediate
+
+\ Bootstrap backward control flow uses the data stack for compiler references.
+def begin ( -- ref )
+    0 [rbp] rax mov, rbp 8 #add, rax r12 mov,
+    ret,
+immediate
+
+def again ( ref -- )
+    rcx $E9 #mov, 0 [r12] rcx movb,
+    rax r12 sub, rax 5 #sub, 1 [r12] rax movl, r12 5 #add,
+    rax -8 [rbp] mov, rbp -8 #add,
+    ret,
+immediate
+
+def while ( -- ref )
+    offset if #jmp,
+immediate
+
+def repeat ( begin-ref exit-ref -- )
+    rax -8 [rbp] xchg,
+    offset again #call,
+    offset then #jmp,
+immediate
+
+\ The assembler shares the native emission cursor, including while scratch runs.
+def code-offset ( -- n )
+    0 [rbp] rax mov, rbp 8 #add, rax r12 mov, rax rbx sub,
+    ret,
+
+def code-offset! ( n -- )
+    r12 rbx mov, r12 rax add,
+    rax -8 [rbp] mov, rbp -8 #add,
+    ret,
+
+def return
+    ret,
+
+\ Getter stubs are ten bytes, as required by to's setter convention.
+def 'c
+    offset code-offset #call, offset return #jmp,
+    offset code-offset! #jmp,
+
+def 'code
+    offset code-origin #call, offset return #jmp,
+
+\ Offset parsing happens now; displacement arithmetic runs with the assembler.
+def rel5 ( xt -- displacement )
+    rax rax test, 3 #jns, rax neg,
+    rax rbx add, rax r12 sub, rax 5 #sub,
+    ret,
+
+def rel6 ( xt -- displacement )
+    rax rax test, 3 #jns, rax neg,
+    rax rbx add, rax r12 sub, rax 6 #sub,
+    ret,
+
+def offset, ( "name" -- )
+    offset lookup #call,
+    offset lit, #call,
+    0 [rbp] rax mov, rbp 8 #add, rax offset7 rel5 #lea, rax rbx sub,
+    offset compile, #call,
+    rax -8 [rbp] mov, rbp -8 #add,
+    ret,
+immediate
+
+def offset6, ( "name" -- )
+    offset lookup #call,
+    offset lit, #call,
+    0 [rbp] rax mov, rbp 8 #add, rax offset7 rel6 #lea, rax rbx sub,
+    offset compile, #call,
+    rax -8 [rbp] mov, rbp -8 #add,
+    ret,
+immediate
+
+\ Use the explicit parser implementations while replacing their public names.
+\ Entries remain visible from def onward, so ordinary recursion still works.
+def offset ( "name" -- )
+    offset, offset, #jmp,
+immediate
+
+def offset6 ( "name" -- )
+    offset, offset6, #jmp,
+immediate
+
+def rel7 ( xt -- displacement )
+    rax rax test, 3 #jns, rax neg,
+    rax rbx add, rax r12 sub, rax 7 #sub,
+    ret,
+
+def offset7, ( "name" -- )
+    offset lookup #call,
+    offset lit, #call,
+    0 [rbp] rax mov, rbp 8 #add, rax offset7 rel7 #lea, rax rbx sub,
+    offset compile, #call,
+    rax -8 [rbp] mov, rbp -8 #add,
+    ret,
+immediate
+
+def offset7 ( "name" -- )
+    offset, offset7, #jmp,
+immediate

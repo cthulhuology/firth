@@ -21,6 +21,7 @@
 \   LD_LIBRARY_PATH=. ./firth-elf ; echo $?     \ -> 5 = firth_add(2,3)
 
 decimal
+include ansi.f
 
 \ --- image buffer + little-endian stores at file offsets ---
 $2000 constant imgsize
@@ -192,7 +193,7 @@ s" firth_add"  strs-off 11 + str!!
 \ ====================================================================
 \ write the file
 \ ====================================================================
-s" firth-elf" w/o bin create-file throw value elf-fd
+elf-output w/o bin create-file throw value elf-fd
 img filesize elf-fd write-file throw
 elf-fd close-file throw
 ." wrote firth-elf, " filesize . ." bytes" cr

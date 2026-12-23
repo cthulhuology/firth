@@ -1,11 +1,11 @@
-\ cross.f
+\ bootstrap.f
 \
 \ Firth host cross-compiler (step 1): assemble the kernel into the image + a
 \ firth dictionary, using asm.f as the host assembler.  SwiftForth *interprets*
 \ the firth source: `def` records a dict entry at the current code offset 'c, the
 \ asm mnemonics in the body emit via ,c, `offset`/`offset6` resolve calls against
 \ the firth dict, and the control-flow words (if/then/patch/resolve) juggle refs
-\ on the return stack (which survives the interpret loop).
+\ on the data stack, separate from machine return addresses.
 \
 \ NOTE on ordering: the firth dict words (fw-find etc.) use if/?do/loop and MUST
 \ be defined BEFORE `include asm.f`, because asm.f redefines if/then/begin/... as
@@ -13,9 +13,10 @@
 \ of these host words and corrupt the host.  The remaining host words use no
 \ control flow, so they are safe after asm.f.
 \
-\ Run: sf cross.f     (reports how far the kernel assembles)
+\ Run: sf bootstrap.f     (reports how far the kernel assembles)
 
 decimal
+include ansi.f
 
 \ ---- firth dictionary (host; name -> xt + immediate flag) ----  [before asm.f]
 1024 constant max-fw
@@ -44,11 +45,12 @@ create npool $10000 allot  0 value np#
         then
     loop 2drop 0 0 ;
 
-\ Save SwiftForth's native loop words -- asm.f below redefines begin/while/repeat
-\ as Firth's immediate versions, but endcase's own drain loop still needs natives.
-synonym <begin> begin  synonym <while> while  synonym <repeat> repeat
-
 \ ---- host assembler ----
+\ SwiftForth owns cursor storage; the target kernel supplies cursor accessors.
+0 value 'c
+0 value 'code
+: code-origin 'code ;
+: assembly-origin 'code ;
 include asm.f                           \ redefines if/then/... (Firth's); emits via 'c/,c
 
 \ ---- target image layout (mirrors build.f) ----
@@ -64,54 +66,33 @@ create 'image |TARGET| allot  'image |TARGET| erase
 
 \ ---- host cross-compiler words (no control flow -> safe after asm.f) ----
 : ' ( "name" -- xt )  bl word count fw-find drop ;      \ parse name, firth-dict lookup
-: offset  ' 'c 5 + - ;                  \ rel32 for #call, / #jmp,  (overrides asm.f)
+: offset  ' 'c 5 + - ;                  \ rel32 for #call, / #jmp,
+: offset7 ' 'c 7 + - ;
 : offset6 ' 'c 6 + - ;                  \ rel32 for #jCC,
+: offset, offset ;
+: ['] ' ;
 : def ( "name" -- )  bl word count 'c fw-add ;          \ record entry at 'c; body emits
-: immediate  -1 #fw 1- cells fw-imm + ! ;               \ mark last entry immediate
+: immediate  -1 #fw 1- cells fw-imm + ! ; \ mark last entry immediate
+: mark-immediate immediate ;
 : :HEADER ( off -- )  'c swap 'HEADER + ! ;             \ store 'c into header field off
 
-\ ---- host control flow (refs on a control stack, not the return stack) ----
-\ asm.f's control-flow words juggle compile-time refs on the *return* stack; that
-\ works at Firth runtime (execute tail-jumps, no frame) but corrupts SwiftForth's
-\ interpret loop (EXECUTE adds a frame).  These host overrides emit byte-identical
-\ code but park the refs on csbuf instead, so the host interpret loop is undisturbed.
-\ The image still gets asm.f's return-stack versions, which are correct at runtime.
-create csbuf 256 cells allot  0 value csp
-: >cs ( n -- ) csp cells csbuf + !  csp 1+ to csp ;
-: cs> ( -- n ) csp 1- to csp  csp cells csbuf + @ ;
-: cs@ ( -- n ) csp 1- cells csbuf + @ ;
-
-: patch   $e9 ,c $cafebabe imm32, 'c >cs ;
-: resolve 'c cs@ - 'code -4 + cs> + imm32! ;
-: if      rax rax test, rax -8 [rbp] mov, rbp -8 [rbp] lea, $cafebabe #jz, 'c >cs ;
-: then    'c cs@ - 'code -4 + cs> + imm32! ;
-: else    $cafebabe #jmp, 'c cs@ - 'code -4 + cs> + imm32! 'c >cs ;
-: case    0 >cs ;
-: of      -8 [rbp] rax cmp, rax -8 [rbp] mov, rbp -8 [rbp] lea, $cafebabe #jnz,
-          'c >cs  rax -8 [rbp] mov, rbp -8 #add, ;
-: endof   $cafebabe #jmp, 'c cs@ - 'code -4 + cs> + imm32! 'c >cs ;
-: endcase rax -8 [rbp] mov, rbp -8 #add,  'c              \ ( target ) ; uses native loops
-          <begin> cs> ?dup <while> over over - swap 'code + 4 - imm32! <repeat> drop ;
-\ backward-ref loops (host begin/while/repeat MUST come after endcase above)
-: begin   'c >cs ;
-: again   cs@ 'c 5 + - #jmp, cs> drop ;
-: until   rax rax test, rax -8 [rbp] mov, rbp -8 [rbp] lea, cs@ 'c 6 + - #jz, cs> drop ;
-: while   rax rax test, rax -8 [rbp] mov, rbp -8 [rbp] lea, $cafebabe #jz, 'c >cs ;
-: repeat  cs> cs@ 'c 5 + - #jmp, cs> drop  dup 'c swap - swap 'code + -4 + imm32! ;
-: do      rcx -8 [rbp] mov, rcx push, rax push, rax -16 [rbp] mov, rbp -16 #add, 'c >cs ;
-: loop    rcx 0 [rsp] mov, rcx inc, 0 [rsp] rcx mov, rcx 8 [rsp] cmp,
-          cs@ 'c 6 + - #jne, cs> drop rsp 16 #add, ;
-: +loop   rcx rax mov, rax -8 [rbp] mov, rbp -8 #add,
-          r8 0 [rsp] mov, r9 r8 mov, r8 8 [rsp] sub, r9 rcx add, 0 [rsp] r9 mov,
-          r9 8 [rsp] sub, r8 r9 xor,  cs@ 'c 6 + - #jns, cs> drop rsp 16 #add, ;
+\ Interpret shared assembling words through the host compatibility shim.
+ansi-assembler-controls
 
 \ ---- host colon compiler (alu.f) ----
-\ alu.f's `: ... ; immediate` bodies are pure asm mnemonics (host words), so like
-\ core.f's `def` primitives we lay the entry and let the body emit directly; `;`
-\ plants a ret.  (These become callable primitives, not inline-immediate macros --
-\ the metacircular inline form is deferred to runtime self-hosting.)
-: host-colon ( "name" -- ) bl word count 'c fw-add ;   \ = def
-: host-semi  ( -- )        $c3 ,c ;                     \ emit ret
+\ Assemble each alu body, then build its immediate compilation behavior:
+\ a callable emitter that copies those instruction bytes to the active cursor.
+\ Running + during compilation emits addition; it does not add compiler data.
+0 value alu-start
+: host-colon ( "name" -- ) 'c to alu-start bl word count 'c fw-add ;   \ = def
+: host-semi ( -- )
+    'c alu-start - >r
+    'c #fw 1- cells fw-xt + !
+    r> 0 <do>
+        rcx 'code alu-start + <i> + c@ #mov,
+        0 [r12] rcx movb, r12 1 #add,
+    <loop>
+    ret, ;                     \ emit ret
 
 \ ---- cross-compile the kernel ----
 include const.f
@@ -138,17 +119,21 @@ create prologue |PAGE| allot  prologue |PAGE| erase
     r@ 48 + x!!  r@ 40 + x!!  r@ 32 + x!!  dup r@ 24 + x!!
     r@ 16 + x!!  r@ 8 + x!!  r@ 4 + w!!  r> w!! ;
 
-\ Hijack :/; for alu.f.  MUST be last -- no SwiftForth colon defs after this point.
+\ Assemble the arithmetic compilation words, then restore host definitions.
 synonym ; host-semi   synonym : host-colon
 include alu.f
+synonym : host:   synonym ; host;
 
-\ ---- boot word (M2): push 20, push 22, call the + primitive, sys_exit(sum=42) ----
+bootstrap-library 0= [if]
+\ ELF startup smoke test only. tests/image.f exercises self-compilation.
 'c constant boot-xt
 def boot
     rax 20 #mov,				\ tos = 20
     0 [rbp] rax mov, rbp 8 #add, rax 22 #mov,	\ push 20 ; tos = 22   ( 20 22 )
-    offset + #call,				\ + : tos = 20 + 22 = 42
+    rax -8 [rbp] add, rbp -8 #add,
     rdi rax mov,  rax 60 #mov,  syscall,	\ sys_exit(result)
+
+'c |PAGE| 1- + |PAGE| / |PAGE| * constant code-size
 
 cr ." cross-compiled: " #fw . ." firth words, code = " 'c . ." bytes" cr
 
@@ -166,18 +151,19 @@ $7f 0 c!!  $45 1 c!!  $4c 2 c!!  $46 3 c!!  2 4 c!!  1 5 c!!  1 6 c!!  0 7 c!!
 64 52 h!!  56 54 h!!  7 56 h!!  0 58 h!!  0 60 h!!  0 62 h!!
 \ ---- program headers (PT_LOAD=1 ; flags R=4 W=2 X=1 ; align=|PAGE|) ----
 1 4 0           elf-base   |PAGE|  |PAGE|          |PAGE| 0 phdr   \ ehdr+phdrs  R
-1 7 |PAGE|      code-va    |PAGE|  |CODE| pages    |PAGE| 1 phdr   \ code  RWX (1 page of file)
+1 7 |PAGE|      code-va    code-size |CODE| pages    |PAGE| 1 phdr   \ code RWX (all assembled pages)
 1 6 0           dict-va    0       |DICT| pages    |PAGE| 2 phdr   \ dict  RW  (zero-fill)
 1 6 0           source-va  0       |SOURCE| pages  |PAGE| 3 phdr   \ source RW (zero-fill)
-1 6 |PAGE| 2 *  hdr-va     |PAGE|  |DATA| pages    |PAGE| 4 phdr   \ data  RW  (header page)
+1 7 |PAGE| code-size + hdr-va     |PAGE|  |DATA| pages    |PAGE| 4 phdr   \ header and scratch RWX
 1 6 0           ds-va      0       |STACK| pages   |PAGE| 5 phdr   \ ds-stack RW (zero-fill)
 1 6 0           rs-va      0       |STACK| pages   |PAGE| 6 phdr   \ rs-stack RW (zero-fill)
 
-\ ---- write ./firth : [ehdr page][code page][header page] ----
-s" firth" w/o bin create-file throw value fd
+\ ---- write ./firth : [ehdr page][code pages][header page] ----
+bootstrap-output w/o bin create-file throw value fd
 prologue |PAGE| fd write-file throw             \ file 0       : ehdr + phdrs
-'image |PAGE| fd write-file throw               \ file |PAGE|  : code (image+0)
-'image |HDROFF| + |PAGE| fd write-file throw    \ file 2|PAGE| : header (image+|HDROFF|)
+'image code-size fd write-file throw           \ complete kernel and emitters
+'image |HDROFF| + |PAGE| fd write-file throw    \ header follows code pages
 fd close-file throw
 cr ." baked ./firth : entry=" code-va . ." hdr-va=" hdr-va . ." boot-xt=" boot-xt . cr
 bye
+[then]

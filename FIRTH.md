@@ -1,3 +1,108 @@
+## Current bootstrap execution model
+
+This section takes precedence over older state and layout descriptions below.
+
+SwiftForth runs `bootstrap.f`, which owns the host cursor storage and lookup
+adaptation and executes the unified `asm.f` to assemble the bootstrap kernel.
+`asm.f` includes the sized integer moves and scalar SSE instructions.
+The bootstrap can be loaded as a library for direct inspection by the oracle.
+`ansi.f` holds the host compatibility adapters and preserves native ANSI control
+words for the oracle. `bootstrap-output` selects the output executable path.
+`sf build.f` uses the shared host library `seed.f` to assemble a temporary seed.
+That seed compiles the compiler and `cli.f` into the executable `./firth`.
+The build runs the resulting compiler's self-check before saving it.
+Standalone `bootstrap.f` remains an arithmetic startup smoke, rather than the
+normal build entry point.
+
+```
+sf build.f
+./firth                             # read stdin, prompting on a terminal
+./firth 20 22 + . cr                 # execute words, then continue with stdin
+./firth 20 22 + . cr bye             # execute words and exit
+./firth words bye
+./firth 's" example.f" run'          # select file input, then resume stdin
+./firth 's" firth.next" rebuild'      # rebuild embedded sources and exit
+```
+
+CLI arguments are Firth source, separated by spaces; they are not option flags.
+Quote source where the shell would otherwise expand it. `help`, `words`, `run`,
+`rebuild`, `selftest`, and `bye` are ordinary dictionary words. `run` selects a
+file as the next input stream after the current fragment executes. `bye` and
+successful rebuilds exit zero; invalid input exits nonzero. Input lines are
+limited to 256 bytes, and definitions may span lines. Source text persists so
+later lines can use earlier definitions and strings. EOF exits cleanly and
+rejects an unfinished colon definition.
+
+Firth compiles each input buffer into scratch. Ordinary words compile calls;
+immediate words run their compilation behavior. At the end of the buffer,
+Firth appends a return, restores the permanent cursor, and executes scratch.
+Assembler words called by that fragment emit permanent code through the same
+cursor used by the native compiler. The host supplies stored `'c` / `'code`
+values; the target supplies cursor accessors with the same spelling.
+
+Definition boundaries also finish pending fragments when their results are
+needed. `def` records an immediately visible entry and collects assembler calls
+in scratch. The next definition, `immediate`, or input boundary executes the
+assembler fragment and finishes the body. `:` compiles a callable body into
+permanent code; `;` appends a return and resumes scratch. Constants and values finish
+their operand fragment before emitting their bodies. These are compiler
+operations, not conventional Forth STATE transitions. `[` and `]` remain explicit
+scratch helpers; definition words use the underlying operations directly.
+
+Dictionary execution tokens are signed offsets from the code base; negative
+means immediate. Dictionary names use offsets from the persistent source base,
+including when a later input buffer starts partway through that source.
+Definitions are visible before their bodies exist, allowing recursive compilation.
+Calling an unfinished body is the programmer’s responsibility. Compiler words
+that replace themselves use explicit, stable implementation names.
+Replacement dispatch hooks are staged in six cells at header offsets 320–360
+and installed only after the input fragment completes. `offset` / `offset6` / `offset7`
+parse names while compiling and calculate their displacements when scratch assembles the corresponding code.
+
+Control words share one convention in the host assembler, target assembler,
+and kernel: forward and backward references are absolute code addresses on the
+data stack. `mark` produces a reference and `resolve` consumes one. `case` uses
+a zero sentinel below its pending exit references. Compile-time references never
+sit between machine return addresses; counted-loop indices and limits still use
+the return stack in the generated runtime code. Bootstrap host adapters invoke
+the shared assembler words rather than keeping a separate reference stack.
+
+Run `sf tests/image.f` from this repository. The SwiftForth oracle uses
+`/usr/local/bin/sf`, builds in a temporary directory, and executes the actual
+x86-64 target evaluator. Besides focused compiler regressions, it compiles
+`asm.f`, `const.f`, `core.f`, and `alu.f`, executes a generated primitive, switches
+to the rebuilt dispatch, and recompiles the assembler, constants, and kernel
+in a subsequent buffer. It also compares serialized images byte for byte and
+checks both build entry points. Existing executables, untracked files, and
+editor swap files are left alone. Run `sf tests/elf.f` for just the six ELF
+smokes: both static build entry points, their ELF layouts, the dynamic ELF
+layout, and the libc/dlopen/dlsym path. The dynamic smoke builds its tiny C
+fixture in the same private temporary directory. The CLI reader appends stdin
+and file input to the persistent source segment. The oracle also checks CLI
+evaluation, stdin continuation, multi-line recursion, retained stack contents
+and strings, signed decimal output, file input, help, dictionary listing, and
+input failures.
+
+`sf tests/abc.f` runs the self-compilation verification alone; the full oracle
+also includes it. SwiftForth seeds A with the compiler sources. A compiles and
+writes B, then B compiles and writes C. `image.f` performs both builds and ELF
+serialization inside Firth using Linux syscalls. The oracle validates the ELF
+layouts, requires complete byte-for-byte equality of B and C, and executes both
+images' checks for strings, literals, recursion, arithmetic, and loops.
+
+Each rebuild emits a fresh code and dictionary region. Compilation order
+resolves code references to definitions in that build; no instruction decoder
+or code relocation pass is used. `org,` emits RIP-relative address calculation
+using its offset within the output image, so startup discovers the code base
+wherever ELF loads it. `[']` captures code references relative to RIP; string
+addresses use offsets from that runtime code base.
+Saved headers contain fresh process state, and the source package persists in
+the image so it can rebuild again. This path saves the compiler with zeroed
+data storage; arbitrary initialized application data is not a general image
+snapshot yet. The oracle also loads B at another address and requires its
+rebuilt output to match C exactly. See [tests/README.md](tests/README.md) for the
+test entry points.
+
 
 ## System Overview
 
@@ -187,6 +292,3 @@ compiled code in 'STRATCH is then executed.  This dual compilation strategy mean
 a lot of STATE aware words in traditional forths only have a single behavoir but
 by the same tokens, many words that only work in a colon definition context work 
 naturally in both contexts. 
-
-
-

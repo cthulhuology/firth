@@ -1,14 +1,13 @@
 \ asm.f
 \ x86-64 assembler
 
-: ~ not ;
+: ~ invert ;
 : & and ;
 : | or ;
 : ^ xor ;
 : >< within ;
 
-0 value 'c
-0 value 'code	
+\ The host or kernel supplies 'c and 'code with the shared emission cursor.
 
 : ,c ( c -- ) 'c 'code + c! 'c 1 + to 'c ;
 
@@ -21,12 +20,12 @@
 	8 rshift dup $ff & ,c
 	8 rshift $ff & ,c ;
 
-: imm32! ( n a -- ) L! ;
+: imm32! ( n a -- ) l! ;
 
 : imm64, imm32, imm32, ; 
 
-: short? -80 80 within ;
-: long? short? ~ ;
+: short? -128 128 within ;
+: long? short? 0= ;
 
 0 value rex
 0 value modb
@@ -77,7 +76,7 @@
 
 : mem $80 | ;
 : mem? dup $80 & ;
-: rr? over $80 & over $80 & | ~ ;
+: rr? over $80 & over $80 & | 0= ;
 
 : .sib! $24 to sib ;
 : sib? sib if sib ,c then 0 to sib ;
@@ -168,6 +167,12 @@
 	>r 0 to rex .b? .w! rex, rm $B8 + ,c
 	r> 8 0 do dup $ff & ,c 8 rshift loop drop ;
 
+\ RIP-relative address load. The displacement is relative to the seven-byte
+\ instruction end; offset7 supplies it while the enclosing fragment assembles.
+: #lea, ( reg disp32 -- )
+	>r 0 to rex dup 8 & if .r! then .w! rex,
+	$8d ,c reg 5 | ,c r> imm32, nexti ;
+
 : add,  ( dst src -- )   3   1 alu2 ;
 : sub,  ( dst src -- ) $2b $29 alu2 ;
 : and,  ( dst src -- ) $23 $21 alu2 ;
@@ -237,7 +242,11 @@
 : setg,   ( - ) $0f ,c $9f ,c $c0 ,c ;	\ al = signed >
 : setge,  ( - ) $0f ,c $9d ,c $c0 ,c ;	\ al = signed >=
 : movzxb, ( - ) $48 ,c $0f ,c $b6 ,c $c0 ,c ;	\ movzx rax, al
-: org,    ( - ) $48 ,c $8d ,c $1d ,c  $fffffff9 imm32, ;	\ lea rbx,[rip-7] (REX.W 8D /rbx rip-rel, disp -7)
+\ RIP at instruction end minus our offset within the output image gives its
+\ runtime base. The displacement contains no preferred ELF load address.
+: org, ( -- )
+    'c 'code + assembly-origin - 7 + negate >r
+    $48 ,c $8d ,c $1d ,c r> imm32, ;
 
 \ --- x87 fpu (for fmath): values live on the FPU register stack ST(0)-ST(7) ---
 \ fixed-opcode forms:
@@ -278,85 +287,92 @@
 : fldcw,    ( mem - ) 5 $d9 fmem, ;	\ fldcw  word [mem]
 
 
-\ jump patching: internal forward references held on the return stack.  patch
-\ and resolve are immediate, and each pops its OWN return address, touches the
-\ ref, then pushes the return address back before ; -- so the ref lives on the
-\ return stack between them (the same juggle the loop-index words and
-\ if/else/then use).
-\ patch compiles a forward jump with the sentinel displacement $cafebabe and
-\ leaves 'c (the end of the jump = what the rel32 is relative to) on the return
-\ stack.  resolve writes the forward displacement (here - that address) into the
-\ jump's slot (address - 4).  nest LIFO.
-\   usage:   patch   ... body ...   resolve
-: patch   $e9 ,c $cafebabe imm32, r> 'c >r >r ; immediate
-: resolve r> 'c r@ - 'code -4 + r> + imm32! >r ; immediate
-\ offset / offset6 ( "name" -- rel ) : rel32 displacement from the current cursor
-\ to word "name"'s xt, for a 5-byte (#call, / #jmp,) or 6-byte (#jCC,) instruction
-\ respectively -- i.e. target - (here + instr-size), the sign/size the CPU wants
-\ (cf. again/until, which compute the same for their backward jumps).
-: offset  ' 'c 5 + - ; immediate	\ #call, / #jmp,  (E8/E9 + rel32, 5 bytes)
-: offset6 ' 'c 6 + - ; immediate	\ #jCC,           (0F 8x + rel32, 6 bytes)
+\ Sized integer moves and scalar SSE instructions.
+: movw, ( dst src -- ) $66 ,c $8b $89 alu2n ;	\ 16-bit mov (operand-size prefix before REX)
 
-\ --- case / of / endof / endcase (immediate; same return-stack juggle) ---
-\ the test value sits on the data stack.  an of..endof is literally an if..else;
-\ case leaves a 0 sentinel on the return stack; each endof leaves its exit jump
-\ there too; endcase drops the test and resolves every exit jump (down to the
-\ sentinel) to the point just past that drop -- so a matched of skips the drop.
-\ NOTE: defined BEFORE if/begin/while below so endcase's own resolve loop binds to
-\ the HOST's begin/while/repeat (not Firth's immediate ones, which would fire
-\ during this very definition).
-\ case ( -- ) : push the sentinel (no code emitted)
-: case r> 0 >r >r ; immediate
-\ of ( test x -- test | ) : if test=x, drop both and fall into the body; else drop
-\ x, keep test, jump past the body (ref left for endof).  ZF survives the x-drop.
-: of  -8 [rbp] rax cmp, rax -8 [rbp] mov, rbp -8 [rbp] lea, $cafebabe #jnz,
-      r> 'c >r >r
-      rax -8 [rbp] mov, rbp -8 #add, ; immediate
-\ endof ( -- ) : jump past endcase (ref left for endcase), resolve the of jump to
-\ here.  identical to else.
-: endof $cafebabe #jmp, r> 'c r@ - 'code -4 + r> + imm32! 'c >r >r ; immediate
-\ endcase ( -- ) : drop the test, then resolve every pending endof jump (popping
-\ refs until the 0 sentinel) to here (just past the drop).
-: endcase
-    rax -8 [rbp] mov, rbp -8 #add,	\ emit: drop the test value
-    r> 'c				\ RA -> data ; target = here  ( RA target )
-    begin r> ?dup while			\ pop refs until the 0 sentinel
-        over over - swap 'code + 4 - imm32!	\ resolve this ref to target
-    repeat
-    drop >r ; immediate			\ drop target, restore RA
+\ load-form sized moves: dst is always the register (reg field), src the r/m.
+\ (alu2's store convention gives the wrong operand roles for these, so direct.)
+: movsxd, ( dst src -- )			\ dst(r64) <- sign-extend src(r/m32) ; REX.W 63 /r
+	over 8 & if .r! then  dup 8 & if .b! then
+	.w! rex, $63 ,c
+	dup $80 & 0= if mod11 then  swap modr/m ;
+: movzxw, ( dst src -- )			\ dst(r64) <- zero-extend src(r/m16) ; REX.W 0F B7 /r
+	over 8 & if .r! then  dup 8 & if .b! then
+	.w! rex, $0f ,c $b7 ,c
+	dup $80 & 0= if mod11 then  swap modr/m ;
+\ --- SSE / xmm (scalar) : the C FFI float path (x87 <-> memory <-> xmm) ---
+\ only xmm0-7 matter (the ABI's float arg/result registers).  movsd/movss move
+\ between an xmm reg and an xmm/memory operand; x87 values are staged through
+\ memory (fstp-d/-s then movsd/movss), so no direct fpu<->xmm move is needed.
+: xmm0 0 ;  : xmm1 1 ;  : xmm2 2 ;  : xmm3 3 ;
+: xmm4 4 ;  : xmm5 5 ;  : xmm6 6 ;  : xmm7 7 ;
+: ?rex, ( - ) rex if rex, then ;	\ emit REX only when a bit is set (xmm0-7 need none)
+\ mandatory-prefix two-byte-opcode form, modeled on alu2 but: prefix before REX,
+\ conditional REX (no forced .w!), 0F escape.  op1 = load (xmm<-r/m), op2 = store.
+: sse, ( dst src prefix op1 op2 -- )
+	to op2 to op1 ,c		\ emit the mandatory prefix first (before REX)
+	dup $80 & over $80 & or if .b? .r? else
+		dup 8 & if .r! then over 8 & if .b! then then
+	?rex, $0f ,c
+	rr? if mod11 then
+	mem? if swap op1 else op2 then ,c
+	modr/m ;
+: movsd, ( dst src -- ) $f2 $10 $11 sse, ;	\ scalar double  (F2 0F 10/11)
+: movss, ( dst src -- ) $f3 $10 $11 sse, ;	\ scalar single  (F3 0F 10/11)
 
-\ --- control flow (immediate; refs juggled on the return stack, like patch) ---
-\ the flag test+drop uses lea for the rbp step so the flag's ZF survives to #jz,
-\ if ( flag -- )    : drop flag; jump past the true branch if it was 0
-: if     rax rax test, rax -8 [rbp] mov, rbp -8 [rbp] lea, $cafebabe #jz, r> 'c >r >r ; immediate
-\ then ( -- )       : resolve the pending forward jump to here (resolve inlined)
-: then   r> 'c r@ - 'code -4 + r> + imm32! >r ; immediate
-\ else ( -- )       : jump past the false branch; aim the if-jump at the false branch
-: else   $cafebabe #jmp, r> 'c r@ - 'code -4 + r> + imm32! 'c >r >r ; immediate
-\ begin ( -- )      : mark a backward target
-: begin  r> 'c >r >r ; immediate
-\ again ( -- )      : unconditional jump back to begin
-: again  r> r@ 'c 5 + - #jmp, r> drop >r ; immediate
-\ until ( flag -- ) : drop flag; jump back to begin if it was 0
-: until  rax rax test, rax -8 [rbp] mov, rbp -8 [rbp] lea, r> r@ 'c 6 + - #jz, r> drop >r ; immediate
-\ while ( flag -- ) : drop flag; jump out of the loop if it was 0 (ref above begin)
-: while  rax rax test, rax -8 [rbp] mov, rbp -8 [rbp] lea, $cafebabe #jz, r> 'c >r >r ; immediate
-\ repeat ( -- )     : jump back to begin; resolve the while exit to here
-: repeat r> r> r@ 'c 5 + - #jmp, r> drop dup 'c swap - swap 'code + -4 + imm32! >r ; immediate
+\ Compiler references are absolute code addresses on the data stack. They may
+\ survive dispatcher calls; machine return addresses are never rearranged.
+\ Patching is ordinary assembly work, so it runs when scratch executes.
+: mark ( -- ref ) 'c code-origin + ;
+: patch ( -- ref ) $e9 ,c $cafebabe imm32, mark ;
+: resolve ( ref -- ) mark over - swap 4 - imm32! ;
+
+\ offset / offset6 parse now and calculate displacement when scratch runs.
+\ They are supplied by the bootstrap or kernel.
+
+\ Case references use a zero sentinel below the pending endof jumps.
+\ Define endcase before replacing begin/while/repeat, so its own drain loop
+\ compiles with the existing host or core control words.
+: case ( -- sentinel ) 0 ; immediate
+: of ( -- ref )
+	-8 [rbp] rax cmp, rax -8 [rbp] mov, rbp -8 [rbp] lea, $cafebabe #jnz,
+	mark
+	rax -8 [rbp] mov, rbp -8 #add, ; immediate
+: endof ( ref -- ref ) $cafebabe #jmp, mark swap resolve ; immediate
+: endcase ( sentinel refs -- )
+	rax -8 [rbp] mov, rbp -8 #add,
+	begin ?dup while resolve repeat ; immediate
+
+\ Immediate control words emit code and keep only references on the data stack.
+\ lea preserves the tested runtime flag while the emitted code drops it.
+: if ( -- ref )
+	rax rax test, rax -8 [rbp] mov, rbp -8 [rbp] lea,
+	$cafebabe #jz, mark ; immediate
+: then ( ref -- ) resolve ; immediate
+: else ( ref -- ref ) $cafebabe #jmp, mark swap resolve ; immediate
+: begin ( -- ref ) mark ; immediate
+: again ( ref -- ) mark 5 + - #jmp, ; immediate
+: until ( ref -- )
+	rax rax test, rax -8 [rbp] mov, rbp -8 [rbp] lea,
+	mark 6 + - #jz, ; immediate
+: while ( -- ref )
+	rax rax test, rax -8 [rbp] mov, rbp -8 [rbp] lea,
+	$cafebabe #jz, mark ; immediate
+: repeat ( begin-ref exit-ref -- ) swap mark 5 + - #jmp, resolve ; immediate
 
 \ --- counted loops : a (limit index) pair lives on the return stack ---
 \ runtime layout from rsp:  [rsp]=index [rsp+8]=limit  (next loop out at +16/+24)
-\ do ( limit index -- ) : move the pair to the return stack, mark the loop top
-: do   rcx -8 [rbp] mov, rcx push, rax push, rax -16 [rbp] mov, rbp -16 #add, r> 'c >r >r ; immediate
-\ loop ( -- ) : index++ ; back while index <> limit ; else drop the pair
+\ do ( -- ref ) : emit moving runtime (limit index) to the return stack; mark the body
+: do   rcx -8 [rbp] mov, rcx push, rax push, rax -16 [rbp] mov, rbp -16 #add, mark ; immediate
+\ loop ( ref -- ) : emit index++ and the back edge, then discard the runtime pair
 : loop   rcx 0 [rsp] mov, rcx inc, 0 [rsp] rcx mov, rcx 8 [rsp] cmp,
-         r> r@ 'c 6 + - #jne, r> drop rsp 16 #add, >r ; immediate
-\ +loop ( n -- ) : index += n ; back unless it crossed limit ; else drop the pair
+         mark 6 + - #jne, rsp 16 #add, ; immediate
+\ +loop ( ref -- ) : emit consuming runtime n, stepping the index, and testing the limit
 \ crossed = sign( (old-limit) xor (new-limit) ) ; jns loops while not crossed
 : +loop  rcx rax mov, rax -8 [rbp] mov, rbp -8 #add,
          r8 0 [rsp] mov, r9 r8 mov, r8 8 [rsp] sub, r9 rcx add, 0 [rsp] r9 mov,
          r9 8 [rsp] sub, r8 r9 xor,
-         r> r@ 'c 6 + - #jns, r> drop rsp 16 #add, >r ; immediate
+         mark 6 + - #jns, rsp 16 #add, ; immediate
 \ loop index access (inline push from the return stack)
 : i    0 [rbp] rax mov, rbp 8 #add, rax 0  [rsp] mov, ; immediate	\ -- inner index
 : i'   0 [rbp] rax mov, rbp 8 #add, rax 8  [rsp] mov, ; immediate	\ -- inner limit
@@ -367,4 +383,3 @@
 
 \ exit ( -- ) : compile an early return into the current body
 : exit ret, ; immediate
-

@@ -8,7 +8,7 @@
 \ call pads with (6-K) zeros before the number, e.g. sys_exit ( flag -- ) runs
 \ with ( flag 0 0 0 0 0 60 ) : rdi=flag, rax=60.
 
-: sys6
+def sys6
    rdi -48 [rbp] mov,
    rsi -40 [rbp] mov,
    rdx -32 [rbp] mov,
@@ -17,7 +17,7 @@
    r9   -8 [rbp] mov,
    syscall,
    rbp -48 #add,		\ drop the 6 arg/pad cells; result (rax) stays as tos
-   ret, ;
+   ret,
 
 : sys_read,          ( fd buf count -- n )             0 0 0     0 sys6 ;
 : sys_write,         ( fd buf count -- n )             0 0 0     1 sys6 ;

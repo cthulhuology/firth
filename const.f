@@ -42,7 +42,10 @@
 304 const DS0       \ data-stack start (rbp; grows up)   -- populated at startup
 312 const RS0       \ return-stack start (rsp; grows down) -- populated at startup
 
-\ maximum value consts  (segment sizes match build.f; no real segment < 2MB)
+\ Pending hook table (six cells, applied at an input boundary).
+320 const PENDING-HOOKS
+
+\ maximum value consts  (segment sizes match bootstrap.f; no real segment < 2MB)
 256  const |TIB|      \ max size of TIB in bytes
 2560 const |CODE|     \ code pages       (10 MB)
 512  const |DICT|     \ dictionary pages (2 MB)
@@ -57,3 +60,18 @@
 \ + source + 3 stacks + 4 guards, in pages.  start computes r13 = rbx + |HDROFF|.
 |CODE| |DICT| + |SOURCE| + |STACK| 3 * + |GUARD| 4 * + |PAGE| * const |HDROFF|
 
+
+\ Self-build source length is persistent; builder workspace starts at 512 and
+\ is reconstructed at runtime rather than copied into a saved image.
+448 const #BUILD-SOURCE
+512 const BUILD-CODE
+520 const BUILD-DICT
+528 const BUILD-END
+608 const FIND-NAME
+616 const FIND-LENGTH
+632 const OUTPUT-HEADER
+640 const OUTPUT-FD
+648 const OUTPUT-OFFSET
+656 const OUTPUT-INDEX
+664 const BUILD-OUTPUT
+672 const COLON-OPEN
