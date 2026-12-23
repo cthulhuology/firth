@@ -264,13 +264,13 @@ $7f 0 c!!  $45 1 c!!  $4c 2 c!!  $46 3 c!!  2 4 c!!  1 5 c!!  1 6 c!!  0 7 c!!
 1 6 0           ds-va      0       |STACK| pages   |PAGE| 5 phdr   \ ds-stack RW (zero-fill)
 1 6 0           rs-va      0       |STACK| pages   |PAGE| 6 phdr   \ rs-stack RW (zero-fill)
 
-\ ---- write ./firth : [ehdr page][code pages][header page] ----
+\ ---- write the bootstrap destination: [ehdr page][code pages][header page] ----
 \ Initialize the fd state.
 bootstrap-output w/o bin create-file throw value fd
 prologue |PAGE| fd write-file throw             \ file 0       : ehdr + phdrs
 'image code-size fd write-file throw           \ complete kernel and emitters
 'image |HDROFF| + |PAGE| fd write-file throw    \ header follows code pages
 fd close-file throw
-cr ." baked ./firth : entry=" code-va . ." hdr-va=" hdr-va . ." boot-xt=" boot-xt . cr
+cr ." baked " bootstrap-output type ."  : entry=" code-va . ." hdr-va=" hdr-va . ." boot-xt=" boot-xt . cr
 bye
 [then]

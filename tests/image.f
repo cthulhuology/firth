@@ -5,6 +5,9 @@
 
 \ Initialize the abc-only state.
 [undefined] abc-only [if] 0 value abc-only [then]
+
+\ Select the extension-only entry point when requested.
+[undefined] extended-only [if] 0 value extended-only [then]
 \ SwiftForth is the oracle. All generated executables live in a private /tmp dir.
 include elf.f
 
@@ -70,6 +73,11 @@ snapshot-kernel
 
 \ Run the base tests.
 : base-tests
+    s\" s\" 16\" number? drop" plain 16 s" decimal conversion returns its value" check
+    s\" s\" -42\" number? drop" plain 214 s" decimal conversion handles signs" check
+    s\" s\" invalid\" number? or" plain 0 s" failed decimal conversion clears both results" check
+    s\" s\" -\" number? or" plain 0 s" lone sign is not a decimal number" check
+    s\" s\" 18446744073709551616\" number? or" plain 0 s" decimal conversion rejects cell overflow" check
     s" 20 22 +" plain 42 s" end-of-buffer executes scratch" check
     s" -10 $34 +   " plain newline finish-input 42 s" signed and hex literals" check
     s" : answer 20 22 + ; [ answer" plain 42 s" colon compilation and call" check
@@ -580,7 +588,10 @@ create cli-code 1024 allot
     s"  <" command+ cli-input-name zcount command+
     s"  >" command+ cli-output-name zcount command+
     s"  2>" command+ cli-error-name zcount command+
-    command command-length >shell r> 8 lshift <> abort" CLI exit status differs" ;
+    command command-length >shell r> 8 lshift <> if
+        cli-error-name zcount slurp 2dup type drop free throw
+        -1 abort" CLI exit status differs"
+    then ;
 
 \ Require a file's contents to match the supplied string.
 : contents= ( expected-a expected-n path-z -- )
@@ -623,8 +634,23 @@ create cli-code 1024 allot
     cli-script-name zcount command+ 34 command-char s"  run" command+
     command command-length cli-code swap move cli-code command-length 0 cli-run
     s\" 42 \n43 \n" cli-output-name contents= s" file input then stdin retains definitions" cli-pass
-    empty-stdin s" nonsense" 1 cli-run
-    s\" unknown word: nonsense\n" cli-error-name contents= s" unknown words report an error" cli-pass
+    empty-stdin s" nonsense" 0 cli-run
+    s\" unknown word: nonsense\n" cli-error-name contents= s" unknown words report an error and resume input" cli-pass
+    s\" 20 22 + . cr\n" cli-input-name fixture s" 99 nonsense 123 ." 0 cli-run
+    s\" 42 \n" cli-output-name contents=
+    s\" unknown word: nonsense\n" cli-error-name contents= s" unknown CLI word discards the failing line and continues on stdin" cli-pass
+    s\" def depth 0 [rbp] rax mov, rbp 8 #add, rax rbp mov, rcx DS0 [r13] mov, rax rcx sub, rax 8 #sub, rax 3 #shr, ret,\n\n11 22\nnonsense 123 .\ndepth . 44 . cr\n55 . cr\n" cli-input-name fixture s" " 0 cli-run
+    s\" 0 44 \n55 \n" cli-output-name contents=
+    s\" unknown word: nonsense\n" cli-error-name contents= s" unknown stdin word resets the data stack and resumes repeatedly" cli-pass
+    s\" : partial 1+ nonsense\n\n: answer 42 ;\n\nanswer . cr\n" cli-input-name fixture s" " 0 cli-run
+    s\" 42 \n" cli-output-name contents=
+    s\" unknown word: nonsense\n" cli-error-name contents= s" unknown word in a definition permits later definitions" cli-pass
+    s\" : before 40 ;\n\nbefore nonsense 123 .\n2 before + . cr\n" cli-script-name fixture
+    s\" 43 . cr\n" cli-input-name fixture
+    0 to command-length s" s" command+ 34 command-char bl command-char
+    cli-script-name zcount command+ 34 command-char s"  run" command+
+    command command-length cli-code swap move cli-code command-length 0 cli-run
+    s\" 42 \n43 \n" cli-output-name contents= s" file input recovers from unknown words and then resumes stdin" cli-pass
     s\" : unfinished\n42\n" cli-input-name fixture s" " 0 cli-run
     s" " cli-output-name contents= s" EOF does not infer definition completion" cli-pass
     pad 257 bl fill pad 257 cli-input-name fixture s" " 1 cli-run
@@ -669,12 +695,14 @@ create cli-code 1024 allot
     image-moved unlink drop image-d unlink drop
     0 to build-source-size ;
 
+include tests/extensions.f
+
 \ Run the selected oracle suite and print its check count.
 : oracle-main
     setup-directory
-    abc-only if abc-tests else elf-smokes-only if elf-tests else
-        base-tests control-tests instruction-tests generation-tests exact-image-test elf-tests abc-tests
-    then then
+    extended-only if extended-tests else abc-only if abc-tests else elf-smokes-only if elf-tests else
+        base-tests control-tests instruction-tests generation-tests exact-image-test elf-tests abc-tests extended-tests
+    then then then
     cr checks . s" image checks passed" type cr ;
 ' oracle-main catch elf-cleanup cleanup throw
 bye

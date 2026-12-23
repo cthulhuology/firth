@@ -1,27 +1,11 @@
 
-\ ffi.f
-\
-\ C FFI via the System V AMD64 ABI.  integer/pointer args go in rdi rsi rdx rcx
-\ r8 r9 (note rcx for arg4, unlike the syscall ABI's r10); the result comes back
-\ in rax.  float/double args go in xmm0-7 and float results in xmm0 -- not done
-\ yet (see todo).  the C stack is rsp, shared with the forth return stack, so we
-\ 16-align rsp for the call and restore it afterward.  the callee preserves
-\ rbx/rbp/r12-r15 (our reserved registers), so forth state survives the call.
-\
-\ calling convention (like sys6): push the args in C order (arg1 first), pad up
-\ to 6 cells, then the function address last (= tos).  c6 loads the six cells
-\ into the arg registers, calls, and leaves the result.  e.g. a 2-arg call
-\ foo(a,b):  ( a b 0 0 0 0 &foo ) c6.
-\
-\ todo (to run ~/forth/raylib.f/*):
-\   - `library` ( dlopen the .so, remember the handle ) and `function:` ( parse
-\     the ( i u a %f d ... ) signature, dlsym the symbol, generate the marshal );
-\   - xmm/float + double args/results (System V xmm0-7; variadic needs al=#xmm),
-\     which needs a little SSE in asm.f (xmm regs, movq / movsd);
-\   - struct args/returns by value (Vector2, Color, ... ; the reference ffi.f
-\     classifies these into INTEGER/SSE/MEMORY eightbytes).
-\ The normal image supplies c6, dlopen, dlsym, dlclose, and dlerror from libdl.f.
-
+\ Native System V AMD64 FFI extension; load after fmath.f via extended.f.
+\ Scalars use integer/pointer cells or the independent x87 floating stack.
+\ Wrappers marshal GP/XMM registers, overflow arguments, and homogeneous
+\ INTEGER/SSE aggregates. Aggregate results take a destination pointer first.
+\ Library and symbol source offsets are baked into code; handles and function
+\ addresses are resolved lazily into zero-initialized, process-local caches.
+\ The basic libdl.f primitives remain available for direct integer/pointer calls.
 \ ====================================================================
 \ stage 1 -- System V eightbyte classifier + per-argument records
 \ (ported from ~/forth/ffi.f/ffi.f; Linux only, no abort, no letter-field
@@ -30,8 +14,8 @@
 \ Set the true constant.
 -1 constant true
 
- \ Set the false constant.
- 0 constant false
+\ Set the false constant.
+0 constant false
 
 \ eightbyte classes
 0 constant cl_none
@@ -96,6 +80,9 @@ variable hidden-ret		\ sret: a hidden result pointer in the first int reg
 
 \ Bytes of MEMORY/overflow args on the C stack
 variable stack-bytes		\ bytes of MEMORY/overflow args on the C stack
+
+\ Track narrow integer return extension: zero for a cell, one signed, two unsigned.
+variable ret-width
 
 \ Reserve storage for ret-size.
 variable ret-size
@@ -209,17 +196,19 @@ create a-dslot max-ffi cells allot	\ cell: data-stack slot of the argument
     drop finish-agg ;
 
 \ strip the { } braces off a struct token
-: strip-braces ( addr u -- addr' u' )  1 /string 1- ;
+: strip-braces ( addr u -- addr' u' )
+    dup 2 > require 2dup + 1- c@ [char] } = require 1 /string 1- ;
 
 \ parse a struct specifier body (braces already stripped):
 \   %N / %%N -> all-SSE (float / double vector) ; N -> all-INTEGER
 : parse-spec ( addr u -- size n8 c0 c1 mem )
     over c@ [char] % = if
-        1 /string
-        over c@ [char] % = if 1 /string then	\ %%N doubles: same SSE handling
-        number? drop all-sse exit
+        1 /string 4 >r
+        over c@ [char] % = if 1 /string r> drop 8 >r then
+        number? require dup 0 > over 4096 <= and require
+        dup r@ / r> * over = require all-sse exit
     then
-    number? drop all-integer ;
+    number? require dup 0 > over 4096 <= and require all-integer ;
 
 \ --- eightbyte queries over a stored argument record ---
 \ Fetch an aggregate argument's eightbyte classification.
@@ -257,7 +246,7 @@ create a-dslot max-ffi cells allot	\ cell: data-stack slot of the argument
 \ reset all records + counters for a fresh FUNCTION:
 : ffi-erase ( -- )
     0 #args !  0 #dargs !  0 hidden-ret !  0 stack-bytes !
-    0 ret-size !  0 ret-n8 !  0 ret-mem !  0 ret-cl c!  0 ret-cl 1+ c!
+    0 ret-width ! 0 ret-size !  0 ret-n8 !  0 ret-mem !  0 ret-cl c!  0 ret-cl 1+ c!
     a-kind  max-ffi erase
     a-size  max-ffi cells erase
     a-n8    max-ffi erase
@@ -290,8 +279,9 @@ create a-dslot max-ffi cells allot	\ cell: data-stack slot of the argument
 \ parse one argument token -> its kind (arg_none at the "--" separator).
 \ %f -> arg_float, %%d -> arg_double (arg_float - (2nd char == %)); { -> struct.
 : (arg) ( -- kind )
-    token
+    token dup 0 > require
     2dup s" --" compare 0= if 2drop arg_none exit then
+    #args @ max-ffi < require
     over c@ [char] { = if parse-struct-arg arg_struct exit then
     over c@ [char] % = if
         over 1+ c@ [char] % = >r 2drop arg_float r> - exit
@@ -300,17 +290,23 @@ create a-dslot max-ffi cells allot	\ cell: data-stack slot of the argument
 
 \ parse the return token -> its kind (ret_none at the closing ")")
 : (ret) ( -- kind )
-    token
+    token dup 0 > require
     2dup s" )" compare 0= if 2drop ret_none exit then
     over c@ [char] { = if parse-struct-ret ret_struct exit then
     over c@ [char] % = if
         over 1+ c@ [char] % = >r 2drop ret_float r> - exit
     then
+    2dup s" d" compare 0= if 2drop ret_dint exit then
+    dup 1 = if
+        over c@ dup [char] i = if drop 1 else [char] u = if 2 else 0 then then
+    else 0 then
+    ret-width !
     2drop ret_int ;
 
 \ record an argument kind: store it, set its scalar size, bump #args
 \ (struct sizes were already stored by parse-struct-arg).
 : +arg ( kind -- )
+    #args @ max-ffi < require
     #args @ >r
     dup r@ a-kind + c!
     dup arg_struct <> if
@@ -320,7 +316,7 @@ create a-dslot max-ffi cells allot	\ cell: data-stack slot of the argument
     r> drop  1 #args +! ;
 
 \ One return value: store its kind
-: +ret ( kind -- )  #ret ! ; 		\ one return value: store its kind
+: +ret ( kind -- )  #ret @ 0= require #ret ! ; 		\ one return value: store its kind
 
 \ assign each arg its data-stack slot: non-fp args consume cells (highest slot
 \ first = #dargs-1, counting down); fp args get -1 (they are on the fp stack).
@@ -330,7 +326,7 @@ create a-dslot max-ffi cells allot	\ cell: data-stack slot of the argument
         dup a-kind + c@ fp-kind? if
             -1 over cells a-dslot + !
         else
-            2dup cells a-dslot + !  swap 1- swap
+            2dup cells a-dslot + ! swap 1- swap
         then
         1+
     repeat 2drop ;
@@ -338,9 +334,11 @@ create a-dslot max-ffi cells allot	\ cell: data-stack slot of the argument
 \ analyze the whole signature (>IN is already past the function name).
 : (parse-args) ( -- )
     ffi-erase  0 #ret !
-    token 2drop				\ consume the opening "("
+    token s" (" compare 0= require
     begin (arg) ?dup while +arg repeat
     begin (ret) ?dup while +ret repeat
+    0 #args @ if #args @ 0 do i a-kind + c@ fp-kind? if 1+ then loop then
+    8 <= require
     fill-dslots ;
 
 \ ====================================================================
@@ -437,21 +435,23 @@ create a-dslot max-ffi cells allot	\ cell: data-stack slot of the argument
 
 \ emit a sized load from [r10+off] into rax (zero-extended)
 : load-i-r10 ( off len -- )
-    case
-        8 of rax swap [r10] mov,    endof
-        4 of rax swap [r10] movl,   endof
-        2 of rax swap [r10] movzxw, endof
-        1 of rax swap [r10] movb, movzxb, endof
-    endcase ;
+    dup 8 = if drop rax swap [r10] mov, exit then
+    dup 4 = if drop rax swap [r10] movl, exit then
+    dup 2 = if drop rax swap [r10] movzxw, exit then
+    dup 1 = if drop rax swap [r10] movb, movzxb, exit then
+    rax rax xor,
+    0 do
+        r11 r11 xor, r11 over i + [r10] movb,
+        i if r11 i 8 * #shl, then rax r11 or,
+    loop drop ;
 
 \ emit a sized store of rax to [r11+off]  (struct returns)
 : store-i-r11 ( off len -- )
-    case
-        8 of [r11] rax mov,  endof
-        4 of [r11] rax movl, endof
-        2 of [r11] rax movw, endof
-        1 of [r11] rax movb, endof
-    endcase ;
+    dup 8 = if drop [r11] rax mov, exit then
+    dup 4 = if drop [r11] rax movl, exit then
+    dup 2 = if drop [r11] rax movw, exit then
+    dup 1 = if drop [r11] rax movb, exit then
+    0 do dup i + [r11] rax movb, rax 8 #shr, loop drop ;
 
 \ --- place arguments that go on the C stack ---
 \ Rep movsb  size bytes  [ptr] -> [rsp+soff]
@@ -557,7 +557,14 @@ create a-dslot max-ffi cells allot	\ cell: data-stack slot of the argument
     rax over [rbp] mov,  rbp swap #add, ;
 
 \ integer return: the C value is already in rax; just drop args in place
-: result-int ( -- )  #dargs @ 1- 8 * negate rbp swap #add, ;
+: result-int ( -- )
+    ret-width @ 1 = if rax rax movsxd, then
+    ret-width @ 2 = if rax rax movl, then
+    #dargs @ 1- 8 * negate rbp swap #add, ;
+
+\ Return a 128-bit integer as low and high cells, with the high cell on top.
+: result-wide
+    result-int 0 [rbp] rax mov, rbp 8 #add, rax rdx mov, ;
 
 \ Move a C single-precision result onto the Firth float stack.
 : result-float  ( -- )  16 [rbp] xmm0 movss,  16 [rbp] fld-s,  drop-dargs ;
@@ -608,93 +615,108 @@ create a-dslot max-ffi cells allot	\ cell: data-stack slot of the argument
     #ret @ case
         ret_none   of drop-dargs        endof
         ret_int    of result-int        endof
+        ret_dint   of result-wide       endof
         ret_float  of result-float      endof
         ret_double of result-double     endof
         ret_struct of handle-struct-ret endof
     endcase ;
 
-\ ext-inline ( addr -- ) : emit the whole wrapper body.  addr = resolved C fn.
-: ext-inline ( addr -- )
-    assign
-    0 [rbp] rax mov,			\ spill tos -> [rbp] (slot 0)
-    r11 swap #mov,			\ bake the C function address into r11
-    8 [rbp] rsp mov,			\ save rsp at [rbp+8]
-    rsp -16 #and,			\ 16-align rsp for the call
-    stack-bytes @ ?dup if rsp swap #sub, then	\ allocate the C-stack arg area
-    place-stack-args
-    load-iregs
-    load-fregs
-    load-hidden
-    rax freg# @ #mov,			\ al = number of vector regs used (variadic)
-    r11 call,
-    rsp 8 [rbp] mov,			\ restore rsp
-    handle-return
-    ret, ; 				\ wrapper returns to the Forth caller
+\ Copy a bounded name and append its NUL terminator.
+: >cstr ( address length buffer -- buffer )
+    over dup 0 >= swap 256 < and if else s" FFI name exceeds 255 bytes" cli-fail then
+    dup >r over over + >r swap copy-bytes 0 r> c! r> ;
 
-\ ====================================================================
-\ stage 4b -- library / function: (dlopen + dlsym + emit the wrapper)
-\ ====================================================================
-\ cmove ( src dst n -- ) : copy n bytes
-def cmove ( src dst n -- )
-    rcx rax mov,			\ n
-    rsi -16 [rbp] mov,			\ src
-    rdi -8 [rbp] mov,			\ dst
-    cld, repe, movsb,
-    rax -24 [rbp] mov, rbp -24 #add,	\ drop the three args
-    ret,
+\ Reserve a NUL-terminated symbol buffer for lazy binding.
+create fn-buf 256 allot
 
-\ Null-terminated symbol name for dlsym
-create fn-buf  256 allot		\ null-terminated symbol name for dlsym
+\ Reserve a NUL-terminated library path buffer for lazy binding.
+create lib-buf 256 allot
 
-\ Null-terminated .so path for dlopen
-create lib-buf 256 allot		\ null-terminated .so path for dlopen
+\ Record the source offset of the selected library path.
+variable library-offset
 
-\ Current library handle (the reference's 'LIB)
-variable cur-lib			\ current library handle (the reference's 'LIB)
+\ Record the byte length of the selected library path.
+variable library-length
 
-\ Last resolved procedure address
-variable cur-proc			\ last resolved procedure address
+\ Record the source offset of the wrapper's symbol name.
+variable function-offset
 
-\ >cstr ( addr len buf -- buf ) : copy to buf and append a NUL
-: >cstr ( addr len buf -- buf )
-    dup >r				\ R: buf
-    over over + >r			\ R: buf+len, buf
-    swap cmove				\ cmove( addr, buf, len )
-    0 r> c!				\ buf[len] = 0
-    r> ;
+\ Record the byte length of the wrapper's symbol name.
+variable function-length
 
-\ name>cstr ( -- cname ) : copy the just-parsed word ('TIB+IN>, #IN) into fn-buf
-def name>cstr ( -- cname )
-    0 [rbp] rax mov, rbp 8 #add,
-    rax 'TIB [r13] mov, rcx IN> [r13] mov, rax rcx add,	\ push name address
-    0 [rbp] rax mov, rbp 8 #add, rax #IN [r13] mov,	\ push name length
-    offset fn-buf #call,		\ push &fn-buf
-    offset >cstr #jmp,			\ tail: >cstr -> cname
+\ Record the data offset of the wrapper's two zero-initialized cache cells.
+variable function-cache
 
-\ resolve-proc ( -- ) : cur-proc = dlsym( cur-lib, current name )
-: resolve-proc ( -- )
-    name>cstr cur-lib @ swap dlsym cur-proc ! ;
+\ Hold the live cache address during a lazy binding operation.
+variable resolve-cache
 
-\ library ( "name" "dll" "so" -- ) : dlopen the .so, remember the handle
+\ Hold the source offset of the library currently being resolved.
+variable resolve-path
+
+\ Hold the byte length of the library currently being resolved.
+variable resolve-path-length
+
+\ Hold the source offset of the symbol currently being resolved.
+variable resolve-name
+
+\ Hold the byte length of the symbol currently being resolved.
+variable resolve-name-length
+
+\ Report loader failures without attempting to call a null function address.
+: ffi-error
+    dlerror dup if zcount cli-fail then drop s" FFI binding failed" cli-fail ;
+
+\ Resolve a wrapper lazily; only source/data offsets are baked into its code.
+: ffi-target ( cache-offset path-offset path-length name-offset name-length -- address )
+    resolve-name-length ! resolve-name ! resolve-path-length ! resolve-path !
+    'DATA @d + resolve-cache !
+    resolve-cache @ cell+ @ dup if exit then drop
+    resolve-cache @ @ dup 0= if
+        drop resolve-path-length @ if
+            source-origin resolve-path @ + resolve-path-length @ lib-buf >cstr
+            258 dlopen dup 0= if ffi-error then
+            dup resolve-cache @ !
+        else 0 then
+    then
+    source-origin resolve-name @ + resolve-name-length @ fn-buf >cstr
+    dlsym dup 0= if ffi-error then dup resolve-cache @ cell+ ! ;
+
+\ Remember a library's path; each wrapper opens it lazily in its own process.
 : library ( "name" "dll" "so" -- )
-    token 2drop				\ the Forth library name (unused)
-    token 2drop				\ the .dll name (Windows, unused)
-    token lib-buf >cstr			\ the .so path -> cstr
-    258 dlopen cur-lib ! ; 		\ RTLD_NOW|RTLD_GLOBAL = 2|256
-immediate
+    token 2drop token 2drop token
+    dup 0 > over 256 < and if else s" invalid FFI library path" cli-fail then
+    library-length ! source-origin - library-offset ! ; immediate
 
-\ function: ( "name" ( sig ) -- ) : define a wrapper that calls the C function.
-\ like create: flush, lay the header, emit the body, reopen scratch.  the body
-\ is the System V marshalling wrapper produced by ext-inline.
-def function: ( "name" ( sig ) -- )
-    offset ] #call,			\ flush, r12 -> code
-    offset entry, #call,		\ parse the name, lay the header (sets IN>/#IN)
-    offset resolve-proc #call,		\ cur-proc = dlsym(cur-lib, name)  (before parse-args moves >IN)
-    offset (parse-args) #call,		\ analyze the signature
-    offset cur-proc #call,		\ push &cur-proc
-    0 [rax] rax mov,			\ rax = cur-proc@ (the resolved address)
-    offset ext-inline #call,		\ emit the wrapper body (ends in ret,)
-    offset [ #call,			\ reopen scratch
-    ret,
-immediate
+\ Capture the just-parsed symbol and reserve a fresh per-wrapper runtime cache.
+: prepare-function
+    #IN @d 0 > require
+    IN> @d 'TIB @d + source-origin - function-offset !
+    #IN @d function-length !
+    falign here dup 'DATA @d - function-cache !
+    dup 0 swap ! cell+ 0 swap ! 16 allot ;
 
+\ Emit a lazy-binding wrapper while keeping x87 values across every C call.
+: ext-inline
+    assign
+    0 [rbp] rax mov,
+    r10 rsp mov, rsp -16 #and, rsp 128 #sub, 0 [rsp] r10 mov,
+    16 [rsp] fnsave, 16 [rsp] fldcw,
+    function-cache @ lit, library-offset @ lit, library-length @ lit,
+    function-offset @ lit, function-length @ lit,
+    offset ffi-target #call,
+    r11 rax mov, rbp -8 #add, rax 0 [rbp] mov,
+    24 [rbp] r11 mov, 8 [rbp] rsp mov,
+    16 [rsp] frstor,
+    stack-bytes @ ?dup if rsp swap #sub, then
+    place-stack-args load-iregs load-fregs load-hidden
+    r10 8 [rbp] mov, 16 [r10] fnsave, 16 [r10] fldcw,
+    r11 24 [rbp] mov, rax freg# @ #mov, r11 call,
+    rsp 8 [rbp] mov, 16 [rsp] frstor, rsp 0 [rsp] mov,
+    handle-return ret, ;
+
+\ Define a visible wrapper by parsing and validating its complete signature.
+def function: \ parse a name followed by a parenthesized signature
+    offset ] #call, offset entry, #call,
+    offset prepare-function #call, offset (parse-args) #call,
+    offset ext-inline #call, offset [ #call, ret,
+immediate

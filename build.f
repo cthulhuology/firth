@@ -1,6 +1,6 @@
 
 \ Run from the repository root: sf build.f
-\ SwiftForth writes seed A. A compiles the complete compiler and CLI into firth.
+\ SwiftForth writes seed A. A compiles the base compiler and CLI into firth-kernel.
 include elf.f
 
 \ Reserve storage for build-image.
@@ -16,7 +16,7 @@ create build-image 512 allot
 : build-cleanup
     build-image c@ if build-image unlink drop then cleanup ;
 
-\ Build seed A, run A to compile firth, and verify the executable.
+\ Build seed A, run A to compile the kernel, and verify the executable.
 : build-main
     setup-directory compiler-input write-image
     temp-name zcount build-image zplace
@@ -35,4 +35,3 @@ create build-image 512 allot
     cr s" built " type bootstrap-output type cr ;
 ' build-main catch build-cleanup throw
 bye
-

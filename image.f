@@ -188,8 +188,22 @@ def build-error
     3 self-recurse 42 = require
     0 7 0 do i + loop 2 * 42 = require ;
 
+\ Discard transient dictionary entries before replacing the canonical trailer.
+def restore-image-dictionary
+    r14 IMAGE-DICT [r13] mov,
+    rcx -24 [r14] lea, >LAST [r13] rcx mov,
+    ret,
+
+\ Install staged source only after CLI execution has transferred to rebuilding.
+def install-build-source
+    rsi STAGED-SOURCE [r13] mov, rsi rsi test, 1 #jnz, ret,
+    rdi 'SOURCE [r13] mov, rcx STAGED-LENGTH [r13] mov,
+    #BUILD-SOURCE [r13] rcx mov,
+    cld, repe, movsb, ret,
+
 \ Compile the embedded canonical sources into a new image.
 : rebuild-code
+    restore-image-dictionary install-build-source
     mark BUILD-CODE !d dictionary-here BUILD-DICT !d
     8192 >DATA !d nop,
     source-origin 'TIB !d #BUILD-SOURCE @d #TIB !d

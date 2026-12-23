@@ -79,31 +79,36 @@ Apply this layout throughout every `.f` file, including host code and tests:
   fixed preferred mapping addresses in ELF/header layout metadata; do not embed
   those addresses as assumptions in executable code. Preserve the moved-image
   verification.
-- A rebuild compiles embedded canonical source. Editing disk files requires a
-  fresh `sf build.f` to incorporate those edits into the executable's sources.
-- `fmath.f` and `ffi.f` are optional, unverified extensions outside the normal
-  image. Do not describe them as working runtime features without integration
-  and oracle coverage. `libdl.f` supplies the tested integer/pointer calls
-  and loader primitives; `elf-layout.f` shares ELF loader metadata construction
-  between the host and native writers.
+- A rebuild compiles embedded canonical source. Use `sf build.f` for edited base
+  sources; use native `extend` and `rebuild` to incorporate extension files.
+- Keep `fmath.f` and `ffi.f` out of the SwiftForth bootstrap and cross-compile
+  stage. The native `firth-kernel` builds them from source via `extended.f`,
+  producing the official `firth`. `extend` stages module text; `rebuild` compiles the
+  complete package, embeds it, and writes the new executable. Do not substitute
+  host-compiled extension bodies. `libdl.f` supplies the base call primitives;
+  `elf-layout.f` shares host/native ELF metadata construction.
 - Preserve libc initialization before entering the normal Firth runtime. Loader
   imports must be resolved anew in each process; never serialize resolved C
   addresses or library handles into compiler images. Keep the shared metadata
   writer common to host and native builds, and exercise library calls before
-  rebuilding in A -> B -> C and moved-image tests.
+  rebuilding in A -> B -> C and moved-image tests. FFI wrappers must store source
+  and data offsets in generated code, resolve symbols lazily in each process,
+  preserve x87 values across C calls, and keep the native stack aligned.
 
 ## Tools, tests, and CLI
 
 - No Python: do not add Python source, scripts, dependencies, build steps, or
   tests. Write maintained build and image-test logic in Forth. SwiftForth is the
   oracle, and image behavior must be testable from `.f` code.
-- Run commands from the repository root. The normal build is `sf build.f`.
+- Run commands from the repository root. Build `firth-kernel` with `sf build.f`,
+  then build the official `firth` with `./firth-kernel 's" extended.f" run'`.
   Running `bootstrap.f` directly produces a smoke image, not the full compiler,
-  and can overwrite `firth`; use the normal build for the working executable.
+  and can overwrite `firth-kernel`; use the normal build for the working executable.
 - For compiler, runtime, or `.f` layout changes, run `sf tests/image.f` before
   handing back the work. Add relevant regression cases to this oracle. Focused
-  entry points are `sf tests/elf.f` and `sf tests/abc.f`; both are included in
-  the full suite. Documentation-only changes do not require rebuilding.
+  entry points are `sf tests/elf.f`, `sf tests/abc.f`, and
+  `sf tests/extended.f`; all are included in the full suite. Documentation-only
+  changes do not require rebuilding.
 - Preserve A -> B -> C verification: SwiftForth creates A, A compiles B, and B
   compiles C. B and C must be byte-identical as complete files. Do not normalize
   away differences. The image with shifted ELF load addresses must also execute
@@ -114,5 +119,8 @@ Apply this layout throughout every `.f` file, including host code and tests:
 - The CLI runs words directly from arguments, then accepts stdin. Keep commands
   such as `words`, `selftest`, `run`, `rebuild`, and `bye` ordinary Firth words.
   Do not add dash flags or a separate command parser.
+- Unknown CLI words report a diagnostic, discard pending scratch code on that
+  line, reset data/return/float stacks, and resume input. Do not exit the process
+  for an unknown token or hide unfinished definitions during recovery.
 - Preserve unrelated working-tree changes. Keep implementation documentation in
   `FIRTH.md` and agent rules here rather than adding stale handoff or plan files.

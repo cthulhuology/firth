@@ -194,3 +194,12 @@
 
 \ Locate the destination-path pointer field.
 664 const BUILD-OUTPUT
+
+\ Track the immutable dictionary frontier before CLI input adds definitions.
+672 const IMAGE-DICT
+
+\ Track a separately staged canonical source package for native extensions.
+680 const STAGED-SOURCE
+
+\ Track the staged source package's byte length, including build-finish.
+688 const STAGED-LENGTH

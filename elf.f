@@ -323,10 +323,16 @@ include elf-layout.f
 
 \ Canonical source package followed by the seed's one-time warmup input.
 : compiler-input
-    fresh constants$ source+ newline core$ source+ newline assembler+
-    arithmetic$ source+ newline syscalls$ source+ newline libdl$ source+ newline
-    elf-writer$ source+ newline image-builder$ source+ newline
-    cli$ source+ newline s" build-finish" source+ newline input-size to build-source-size
+    fresh s" \ file: const.f" source+ newline constants$ source+ newline
+    s" \ file: core.f" source+ newline core$ source+ newline
+    s" \ file: asm.f" source+ newline assembler+
+    s" \ file: alu.f" source+ newline arithmetic$ source+ newline
+    s" \ file: syscall.f" source+ newline syscalls$ source+ newline
+    s" \ file: libdl.f" source+ newline libdl$ source+ newline
+    s" \ file: elf-layout.f" source+ newline elf-writer$ source+ newline
+    s" \ file: image.f" source+ newline image-builder$ source+ newline
+    s" \ file: cli.f" source+ newline cli$ source+ newline
+    s" build-finish" source+ newline input-size to build-source-size
     assembler+ syscalls$ source+ newline libdl$ source+ newline
     elf-writer$ source+ newline image-builder$ source+ newline cli$ source+ newline
     s" main" source+ newline input-size build-source-size - to warmup-size finish-input ;

@@ -13,6 +13,7 @@ def start-firth
     rbp DS0 [r13] mov,
     r12 'CODE [r13] mov,
     r14 'DICT [r13] mov,
+    IMAGE-DICT [r13] r14 mov,
     r15 'SOURCE [r13] mov,
     rdx 'MAIN [r13] mov,
     rdx rbx add,
@@ -842,23 +843,29 @@ def number? ( a u -- n flag )
     rcx rcx xor,				\ acc = 0
     rdi rdi xor,				\ negative = 0
     r11 r10 cmp, 8 #jne,			\ empty -> FAIL (skip the 8-byte fail block if not)
-    rax rax xor, rax -8 [rbp] mov, ret,		\ FAIL: n=0 flag=0
+    rax rax xor, -8 [rbp] rax mov, ret,		\ FAIL: n=0 flag=0
     r9 r9 xor, r9 0 [r11] movb,			\ first char
     r9 $2d #cmp, 5 #je, patch			\ '-' : negative + advance; else skip
     rdi 1 #mov, r11 1 #add,
     resolve
+    r11 r10 cmp, 8 #jb,
+    rax rax xor, -8 [rbp] rax mov, ret,
     'c						\ digit-loop top
     r11 r10 cmp, 5 #jb, patch			\ ptr < end: continue; else loop done
     r9 r9 xor, r9 0 [r11] movb,			\ char
     r9 $30 #sub,				\ - '0'
     r9 10 #cmp, 8 #jb,				\ digit 0..9 (unsigned <10): continue; else FAIL
-    rax rax xor, rax -8 [rbp] mov, ret,		\ FAIL: not a decimal digit
-    rax rcx mov, r8 10 #mov, r8 mul, rax r9 add, rcx rax mov,	\ acc = acc*10 + digit
+    rax rax xor, -8 [rbp] rax mov, ret,		\ FAIL: not a decimal digit
+    rax rcx mov, r8 10 #mov, r8 mul,
+    8 #jae, rax rax xor, -8 [rbp] rax mov, ret,
+    rax r9 add,
+    8 #jae, rax rax xor, -8 [rbp] rax mov, ret,
+    rcx rax mov,				\ acc = acc*10 + digit, without overflow
     r11 1 #add,
     swap 'c 5 + - #jmp,				\ loop
     resolve					\ loop done (success)
     rdi rdi test, 3 #jz, rcx neg,		\ negative -> negate acc
-    rcx -8 [rbp] mov,				\ n (nos) = acc
+    -8 [rbp] rcx mov,				\ n (nos) = acc
     rax -1 #mov,				\ flag (tos) = -1
     ret,
 
@@ -1027,7 +1034,7 @@ def rel6 ( xt -- displacement )
 \ Emit a five-byte-instruction displacement for the named word.
 def offset, ( "name" -- )
     offset lookup #call,
-    offset lit, #call,
+    offset lit-xt, #call,
     0 [rbp] rax mov, rbp 8 #add, rax offset7 rel5 #lea, rax rbx sub,
     offset compile, #call,
     rax -8 [rbp] mov, rbp -8 #add,
@@ -1037,7 +1044,7 @@ immediate
 \ Emit a six-byte-instruction displacement for the named word.
 def offset6, ( "name" -- )
     offset lookup #call,
-    offset lit, #call,
+    offset lit-xt, #call,
     0 [rbp] rax mov, rbp 8 #add, rax offset7 rel6 #lea, rax rbx sub,
     offset compile, #call,
     rax -8 [rbp] mov, rbp -8 #add,
@@ -1064,7 +1071,7 @@ def rel7 ( xt -- displacement )
 \ Emit a seven-byte-instruction displacement for the named word.
 def offset7, ( "name" -- )
     offset lookup #call,
-    offset lit, #call,
+    offset lit-xt, #call,
     0 [rbp] rax mov, rbp 8 #add, rax offset7 rel7 #lea, rax rbx sub,
     offset compile, #call,
     rax -8 [rbp] mov, rbp -8 #add,

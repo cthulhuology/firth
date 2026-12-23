@@ -1,14 +1,8 @@
 
-\ fmath.f
-\
-\ Optional x87 floating point, modeled on SwiftForth. The float values
-\ live on the FPU register stack ST(0)-ST(7) -- a third stack, separate from the
-\ data stack (rbp) and return stack (rsp).  the icode words below are immediate
-\ compiling words that inline x87 instructions; higher-level words layer on top.
-\ f@/f! are treated as 64-bit double (df) here.
-\
-\ This package is outside the normal image and oracle. See FIRTH.md for its
-\ current scope and remaining floating literal/defining-word work.
+\ Native floating-point extension, compiled from source by an existing Firth.
+\ Build with extended.f; this module is never interpreted by the bootstrap.
+\ Values use x87 ST(0)-ST(7); memory and compiled constants use 64-bit doubles.
+\ Decimal conversion and formatting resolve libc procedures in each process.
 \ --- fp stack ---
 \ Duplicate the top floating-point value.
 : fdup   0 fld-st,  ; immediate			\ ( F: r -- r r )      fld st(0)
@@ -107,8 +101,13 @@
 \ Convert a signed cell to a floating-point value.
 : s>f 0 [rbp] rax mov, 0 [rbp] fild-d, rax -8 [rbp] mov, rbp -8 #add, ; immediate  \ ( n -- )(F: -- r)
 
-\ Convert a floating-point value to a signed cell.
-: f>s 0 [rbp] rax mov, rbp 8 #add, 0 [rbp] fistp-d, rax 0 [rbp] mov, ; immediate   \ ( -- n )(F: r -- )
+\ Convert toward zero, preserving the caller's floating rounding mode.
+: f>s
+    0 [rbp] rax mov, rbp 8 #add,
+    0 [rbp] fstcw, rcx 0 [rbp] mov, rdx rcx mov, rdx $c00 #or,
+    0 [rbp] rdx mov, 0 [rbp] fldcw,
+    0 [rbp] fistp-d, rax 0 [rbp] mov,
+    0 [rbp] rcx mov, 0 [rbp] fldcw, ; immediate
 
 \ --- fp rotate ---
 \ Rotate the top three floating-point values.
@@ -205,3 +204,139 @@ def (rounding)
 \ Round a floating-point value toward zero.
 : ftrunc   $c00 (rounding) ; 				\ toward zero
 
+
+\ Keep the strtod procedure address process-local and resolve it on first use.
+0 value strtod-proc
+
+\ Keep the snprintf procedure address process-local and resolve it on first use.
+0 value snprintf-proc
+
+\ Reserve a bounded NUL-terminated floating input buffer.
+create float-input 258 allot
+
+\ Reserve strtod's end-pointer cell.
+variable float-end
+
+\ Reserve floating literal bits without keeping initialized data in the image.
+variable float-bits
+
+\ Reserve a formatting buffer for round-trippable double output.
+create float-output 128 allot
+
+\ Resolve a required libc symbol and diagnose missing runtime support.
+: float-procedure ( a n -- address )
+    0 -rot find-symbol dup 0= if s" missing floating libc procedure" cli-fail then ;
+
+\ Call strtod while retaining the caller's complete x87 stack.
+def (strtod) ( z end-pointer function -- )
+    r11 rax mov, rdi -16 [rbp] mov, rsi -8 [rbp] mov,
+    r10 rsp mov, rsp -16 #and, rsp 128 #sub, 0 [rsp] r10 mov,
+    16 [rsp] fnsave, 16 [rsp] fldcw,
+    r11 call,
+    16 [rsp] frstor, rsp 0 [rsp] mov,
+    0 [rbp] xmm0 movsd, 0 [rbp] fld-d,
+    rax -24 [rbp] mov, rbp -24 #add, ret,
+
+\ Parse a complete counted floating value; failure leaves the float stack alone.
+: >float ( a n -- flag )
+    dup 0 < over 256 > or if 2drop 0 exit then
+    dup 0= if 2drop #0.0e -1 exit then
+    dup >r float-input swap copy-bytes
+    0 r@ 0 do float-input i + c@ 32 > or loop
+    0= if r> drop #0.0e -1 exit then
+    float-input c@ 32 <= if r> drop 0 exit then
+    r@ 0 do
+        float-input i + c@ $df and [char] D = if
+            [char] e float-input i + c!
+        then
+    loop
+    float-input r@ + 1- c@ $df and [char] E = if
+        [char] 0 float-input r@ + c! r> 1+ >r
+    then
+    0 float-input r@ + c!
+    strtod-proc 0= if s" strtod" float-procedure to strtod-proc then
+    float-input float-end strtod-proc (strtod)
+    float-end @ float-input r> + = if -1 else fdrop 0 then ;
+
+\ Emit a double literal through a free data-stack cell without changing TOS.
+: float-literal,
+    float-bits f! rcx float-bits @ #mov,
+    0 [rbp] rcx mov, 0 [rbp] fld-d, ;
+
+\ Compile a floating value from the floating stack into the current context.
+: fliteral float-literal, ; immediate
+
+\ Define a constant that pushes a double without storing a process address.
+def fconstant
+    offset ] #call, offset entry, #call,
+    offset float-literal, #call,
+    offset ret, #call, offset [ #call, ret,
+immediate
+
+\ Round an address up to a double's eight-byte alignment.
+: faligned 7 + -8 and ;
+
+\ Align the data frontier before allocating floating storage.
+: falign here dup faligned swap - allot ;
+
+\ Convert a floating-element count to a byte count.
+: floats 8 * ;
+
+\ Advance an address by one double.
+: float+ 8 + ;
+
+\ Define aligned zero-initialized storage for one double.
+def fvariable
+    offset ] #call, offset falign #call, offset variable #jmp,
+immediate
+
+\ Save the integer dispatcher before installing the extension's numeric hook.
+: integer-number, number, ;
+
+\ Recognize decimal floating syntax without stealing hexadecimal integer input.
+: float-token? ( a n -- flag )
+    over c@ [char] $ = if 2drop 0 exit then
+    0 -rot 0 do
+        dup i + c@ dup [char] . = swap $df and dup [char] E = swap [char] D = or or
+        rot or swap
+    loop drop ;
+
+\ Parse and compile decimal floating tokens, otherwise retain integer dispatch.
+: number,
+    dup 0= #IN @d 0 > and if
+        'TIB @d IN> @d + #IN @d 2dup float-token? if
+            >float if drop float-literal, -1 exit then
+        else 2drop then
+    then integer-number, ;
+
+\ Activate the extension hook after its definition has been completed.
+['] number, >NUMBER, !d
+
+\ Format the top floating value using libc, retaining all lower float values.
+def (float-format) ( buffer length function -- length )
+    r11 rax mov, rdi -16 [rbp] mov, rsi -8 [rbp] mov,
+    0 [rbp] fstp-d, xmm0 0 [rbp] movsd,
+    r10 $206737312e25 #mov, 16 [rbp] r10 mov, rdx 16 [rbp] lea,
+    r10 rsp mov, rsp -16 #and, rsp 128 #sub, 0 [rsp] r10 mov,
+    16 [rsp] fnsave, 16 [rsp] fldcw,
+    rax 1 #mov, r11 call,
+    16 [rsp] frstor, rsp 0 [rsp] mov,
+    rbp -16 #add, ret,
+
+\ Print a double with seventeen significant digits and a trailing space.
+: f.
+    snprintf-proc 0= if s" snprintf" float-procedure to snprintf-proc then
+    float-output 128 snprintf-proc (float-format)
+    dup 0 >= over 128 < and require float-output swap type ;
+
+\ Report the number of occupied x87 registers without disturbing their values.
+def fdepth
+    0 [rbp] fnstenv, 0 [rbp] fldenv,
+    rdx 8 [rbp] mov, r8 8 #mov, rcx rcx xor,
+    'c
+    r9 rdx mov, r9 3 #and, r9 3 #cmp, 3 #je, rcx inc,
+    rdx 2 #shr, r8 dec, 'c 6 + - #jnz,
+    0 [rbp] rax mov, rbp 8 #add, rax rcx mov, ret,
+
+\ Empty the x87 stack and restore the default floating environment.
+: fclear fninit, ; immediate

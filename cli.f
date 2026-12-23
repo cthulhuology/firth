@@ -119,11 +119,19 @@ create tty-settings 64 allot
         then
     again ;
 
-\ Report the unknown input token.
+\ Discard pending scratch code and reset all stacks before reading the next line.
+def cli-reset
+    rcx >SCRATCH [r13] mov, rcx rcx test,
+    3 #jz, r12 rcx mov,
+    rcx rcx xor, >SCRATCH [r13] rcx mov,
+    rax rax xor, fninit,
+    offset quit #jmp,
+
+\ Report the unknown input token and resume the CLI on the next input line.
 : cli-unknown
     s" unknown word: " diagnostic
     'TIB @d IN> @d + #IN @d diagnostic
-    s" " cli-fail ;
+    10 io-byte c! io-byte 1 diagnostic cli-reset ;
 
 \ Handle normal dispatch or transfer to the CLI diagnostic.
 def cli-error
@@ -141,11 +149,55 @@ def cli-enter
 \ Reserve storage for pathbuf.
 create pathbuf |TIB| 1+ allot
 
+\ Keep the rebuild destination separate from transient library-name conversions.
+create rebuild-path |TIB| 1+ allot
+
 \ Copy a byte string to a bounded NUL-terminated path buffer.
 : >path ( a n -- z )
     dup |TIB| > if s" path exceeds 256 bytes" cli-fail then
     dup pathbuf + 0 swap c!
-    0 do dup i + c@ pathbuf i + c! loop drop pathbuf ;
+    dup if 0 do dup i + c@ pathbuf i + c! loop drop else 2drop then pathbuf ;
+
+\ Copy bytes between disjoint source buffers without invoking a host tool.
+def copy-bytes ( source destination n -- )
+    rcx rax mov, rsi -16 [rbp] mov, rdi -8 [rbp] mov,
+    cld, repe, movsb,
+    rax -24 [rbp] mov, rbp -24 #add, ret,
+
+\ Allocate a separate canonical-source staging buffer on the first extension.
+: stage-source
+    STAGED-SOURCE @d 0= if
+        0 #SOURCE @d 3 34 -1 0 sys_mmap,
+        dup 0 > require STAGED-SOURCE !d
+        source-origin STAGED-SOURCE @d #BUILD-SOURCE @d copy-bytes
+        #BUILD-SOURCE @d STAGED-LENGTH !d
+    then ;
+
+\ Append bytes to the staged source package with room for its final trailer.
+: stage-bytes ( a n -- )
+    dup STAGED-LENGTH @d + #SOURCE @d <= require
+    dup >r STAGED-SOURCE @d STAGED-LENGTH @d + swap copy-bytes
+    r> STAGED-LENGTH @d + STAGED-LENGTH !d ;
+
+\ Append a module's source before build-finish; compilation happens in rebuild.
+: extend ( path-a path-n -- )
+    >path 0 0 sys_open, dup 0 >= if else s" cannot open extension source" cli-fail then
+    stage-source
+    STAGED-LENGTH @d 13 - STAGED-LENGTH !d
+    s" \ file: " stage-bytes pathbuf zcount stage-bytes
+    10 io-byte c! io-byte 1 stage-bytes
+    begin
+        dup STAGED-SOURCE @d STAGED-LENGTH @d +
+        #SOURCE @d STAGED-LENGTH @d - 16 - dup 0 > require sys_read,
+        dup -4 = if drop else
+            dup 0 >= if else s" extension source read failed" cli-fail then
+            dup 0= if drop sys_close, 0= require
+                10 io-byte c! io-byte 1 stage-bytes io-byte 1 stage-bytes
+                s" build-finish" stage-bytes io-byte 1 stage-bytes exit
+            then
+            STAGED-LENGTH @d + STAGED-LENGTH !d
+        then
+    again ;
 
 \ Open a counted library path with RTLD_NOW; return zero on loader failure.
 : open-library ( a n -- handle ) >path 2 dlopen ;
@@ -159,7 +211,9 @@ create pathbuf |TIB| 1+ allot
     to input-fd 0 to argv-index 0 to input-eof 0 to prompt? ;
 
 \ Recompile embedded sources into the requested executable.
-: rebuild ( a n -- ) >path BUILD-OUTPUT !d rebuild-code ;
+: rebuild ( a n -- )
+    >path zcount 1+ rebuild-path swap copy-bytes
+    rebuild-path BUILD-OUTPUT !d rebuild-code ;
 
 \ Run the native compiler self-check.
 : selftest self-check ;
@@ -175,10 +229,12 @@ Examples:
   firth 's" type 34 emit s"  demo.f" type 34 emit s"  run'
   firth 's" type 34 emit s"  firth.next" type 34 emit s"  rebuild'
 Use bye to exit. selftest checks the compiler.
+Use extend to stage a source file, then rebuild to save the extended compiler.
 " type ;
 
 \ Evaluate CLI source and continue reading stdin.
 : main
+    dictionary-here IMAGE-DICT !d
     0 $5401 tty-settings sys_ioctl, 0= to prompt?
     ARGC @d 1 > if 1 to argv-index 1 argument to eval-input then
     cli-init cli-enter ;

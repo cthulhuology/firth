@@ -13,7 +13,7 @@
 0 value bootstrap-library
 
 \ Select the normal build destination.
-: bootstrap-output s" firth" ;
+: bootstrap-output s" firth-kernel" ;
 
 \ Use : as the host implementation of host:.
 synonym host: :
@@ -111,4 +111,3 @@ synonym host-j j
     s" synonym case <case> synonym of <of> synonym endof <endof>" evaluate
     s" synonym endcase <endcase> synonym immediate host-immediate" evaluate ;
 [then]
-

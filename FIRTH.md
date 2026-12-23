@@ -17,12 +17,15 @@ Run commands from the repository root with SwiftForth's `sf` on the path:
 
 ```sh
 sf build.f
+./firth-kernel 's" extended.f" run'
 ./firth
 ```
 
-The build writes `./firth`, marks it executable with mode `0700`, and checks
-its compiler before publishing it. It uses a private temporary directory for
-the seed. Linux's `timeout` command is required by the build. The host uses
+`sf build.f` writes and checks `./firth-kernel`, the base compiler and CLI.
+The kernel compiles `fmath.f` and `ffi.f` through `extended.f` to produce
+`./firth`, the official executable with floating-point and C bindings. Both
+executables use mode `0700`. The bootstrap uses a private temporary directory
+for the seed. Linux's `timeout` command is required by the build. The host uses
 SwiftForth's libc bindings for temporary directories and file permissions.
 
 Arguments are Firth source, separated by spaces. There are no option flags
@@ -43,7 +46,8 @@ Quote source to prevent shell expansion, especially for `*`, parentheses,
 string literals, and names containing shell metacharacters. Word lookup is
 case-sensitive. Cells are 64 bits. Numeric input accepts decimal numbers,
 leading `-`, and `$`-prefixed hexadecimal digits; `.` prints signed decimal
-and a trailing space. Arithmetic is integer arithmetic in the normal image.
+and a trailing space. `firth-kernel` supplies integer arithmetic; `firth` also
+supplies a separate floating stack and signature-driven C bindings.
 
 ### Input and utility words
 
@@ -57,6 +61,7 @@ and a trailing space. Arithmetic is integer arithmetic in the normal image.
 | `cr`, `space` | `--` | Write newline or space. |
 | `key` | `-- c` | Read the next input byte; return `-1` at EOF. |
 | `run` | `a n --` | Select a file as the next input stream, then resume stdin at file EOF. |
+| `extend` | `a n --` | Append a file to staged canonical source for the next native rebuild. |
 | `rebuild` | `a n --` | Compile the embedded compiler sources to the named executable and exit. |
 | `selftest` | `--` | Check runtime origin, literals, strings, recursion, arithmetic, and loops. |
 | `bye` | `--` | Exit zero. |
@@ -79,9 +84,12 @@ Definitions can span lines. A blank or whitespace-only line selects scratch,
 just like `[`, while preserving the data stack. Input is
 appended to the persistent source segment so dictionary names and string
 literals remain valid when later lines arrive. Stdin EOF exits zero; it neither
-inserts a return nor infers that a definition has finished. Unknown words,
-oversized input, and failed I/O report an error and exit nonzero. CLI failures
-exit `1`; compiler-build failures use separate nonzero statuses.
+inserts a return nor infers that a definition has finished. Unknown words report
+the token on stderr, discard the failing line's pending scratch fragment, clear
+the data, return, and floating stacks, and resume on the next input line. Existing
+definitions remain visible, including any unfinished definition; calling an
+unfinished body remains the programmer's responsibility. Oversized input and
+failed I/O exit `1`; compiler-build failures use separate nonzero statuses.
 
 ### Calling system libraries
 
@@ -115,14 +123,15 @@ distinguish a missing symbol from a symbol whose address is zero. Counted-name
 helpers use the bounded, reusable `>path` buffer; raw calls allow separately
 managed NUL-terminated strings. Keep a library open while using its symbols.
 
-Floating-point arguments/results, aggregates, callbacks, and arguments beyond
-the six register slots require further FFI work. They are not provided by `c6`.
+Use the signature-driven bindings below for floating-point arguments/results,
+aggregates, and arguments beyond the six register slots. Callbacks remain
+unimplemented. `c6` itself supplies only integer/pointer arguments.
 
 ## Sources and build stages
 
 | File | Role |
 | --- | --- |
-| `build.f` | Normal SwiftForth build entry point; produce the self-built `firth`. |
+| `build.f` | SwiftForth build entry point; produce the self-built `firth-kernel`. |
 | `elf.f` | Merged host library for seed generation, source packaging, dynamically linked ELF serialization, and oracle fixtures. |
 | `bootstrap.f` | Host dictionary, cursor adapters, and initial kernel/ALU assembly. Standalone execution builds an arithmetic startup smoke. |
 | `ansi.f` | SwiftForth compatibility shim and saved ANSI control words. |
@@ -135,12 +144,14 @@ the six register slots require further FFI work. They are not provided by `c6`.
 | `cli.f` | Argument/stdin/file input, output words, diagnostics, and the normal `main`. |
 | `elf-layout.f` | Shared host/native ELF interpreter, imports, relocations, and dynamic-table writer. |
 | `libdl.f` | Native System V integer/pointer C calls and dlopen/dlsym/dlclose/dlerror primitives. |
-| `fmath.f` | Optional x87 floating-point sources; excluded from the normal compiler image. |
-| `ffi.f` | Optional System V AMD64 FFI sources; excluded from the normal compiler image. |
+| `fmath.f` | Native floating-point extension, compiled by the base image. |
+| `ffi.f` | Native signature-driven C FFI extension, compiled after fmath.f. |
+| `extended.f` | Native build recipe producing the official `firth`; never loaded by SwiftForth. |
 | `tests/image.f` | Full SwiftForth oracle. |
 | `tests/elf.f` | ELF-only oracle entry point. |
 | `tests/abc.f` | Self-compilation and CLI oracle entry point. |
-
+| `tests/extended.f` | Native extension, floating-point, and FFI oracle entry point. |
+| `tests/extensions.f` | Shared SwiftForth extension oracle and generated C fixtures. |
 The normal build has two stages:
 
 1. SwiftForth loads `elf.f` and `bootstrap.f`. The host uses `asm.f` to assemble
@@ -149,7 +160,9 @@ The normal build has two stages:
    that supplies the assembler, syscalls, image writer, and CLI.
 2. A evaluates source that invokes `rebuild`. Firth compiles the canonical
    package, writes the new executable through its own ELF writer, and exits.
-   The host runs `selftest bye` in that executable and saves it as `./firth`.
+   The host runs `selftest bye` in that executable and saves it as `./firth-kernel`.
+   Run `./firth-kernel 's" extended.f" run'` to compile the extensions into
+   the official `./firth` executable using the native compiler.
 
 The canonical source order is:
 
@@ -478,7 +491,8 @@ Offsets below are bytes from `r13`. `const.f` is the authoritative list.
 | 632, 640 | `OUTPUT-HEADER`, `OUTPUT-FD` | Temporary ELF/header buffer and output descriptor. |
 | 648, 656 | `OUTPUT-OFFSET`, `OUTPUT-INDEX` | ELF segment file offset and program-header index. |
 | 664 | `BUILD-OUTPUT` | Runtime pointer to the rebuild destination path. |
-| 1024–1063 | `ELF-IMPORTS` | Five loader-resolved import cells; zero in saved images. |
+| 672 | `IMAGE-DICT` | Immutable dictionary frontier before transient CLI definitions. |
+| 680, 688 | `STAGED-SOURCE`, `STAGED-LENGTH` | Optional temporary canonical-source staging buffer and byte length. || 1024–1063 | `ELF-IMPORTS` | Five loader-resolved import cells; zero in saved images. |
 
 The saved header is constructed afresh. Process arguments, pending hooks,
 rebuild workspace, and other transient state are not copied from the parent.
@@ -486,7 +500,8 @@ rebuild workspace, and other transient state are not copied from the parent.
 ## Native rebuild and reproducibility
 
 `rebuild` compiles the **embedded** canonical sources. It does not reread edited
-`.f` files from disk; use `sf build.f` to incorporate disk changes.
+`.f` files from disk. Use `sf build.f` for changes to the base compiler; use the
+native `extend` path below to append extension sources to a base or extended image.
 
 The builder records fresh code/dictionary frontiers, reserves xt zero, resets
 data allocation to 8192, and directs evaluation to the source package. New
@@ -506,9 +521,10 @@ application entry points remain unimplemented.
 Run the SwiftForth oracle from the repository root:
 
 ```sh
-sf tests/image.f    # full suite: currently 130 checks
+sf tests/image.f    # full suite: currently 332 checks
 sf tests/elf.f      # bootstrap/production ELF and library checks: 6 checks
-sf tests/abc.f      # self-compilation, library, and CLI checks: 22 checks
+sf tests/abc.f      # self-compilation, library, and CLI checks: 26 checks
+sf tests/extended.f # native floating/FFI image checks: 193 checks
 ```
 
 The oracle's nested host builds use `/usr/local/bin/sf`. ELF tests also need
@@ -526,6 +542,17 @@ stack alignment through nested Firth calls, caller-clobbered registers, libc's
 `getpid`, libm symbol lookup, `dlclose`, and loader failures. A, B, and moved B
 run these calls before rebuilding in the same process; C runs them independently.
 
+Extension checks start with the base native compiler, build an extended image,
+compare floating results with SwiftForth, then bake real C bindings and run them
+in fresh processes, rebuilt images, and moved ELF mappings. The generated C
+fixture covers integer/FP registers, stack overflow arguments, narrow/128-bit
+returns, guarded aggregate widths 1 through 17, void calls, full-width pointer
+returns, promoted variadic doubles, x87 preservation, and malformed declarations.
+It checks SSE spill rollback, native stack alignment through nested wrappers,
+repeated cached calls, the 32-argument boundary, and rejection of argument 33.
+CLI checks also verify recovery after unknown words in arguments, stdin, files,
+and unfinished definitions, including stack resets and subsequent input.
+
 For A -> B -> C:
 
 1. SwiftForth writes seed A using the shared host library.
@@ -541,29 +568,118 @@ For A -> B -> C:
 The fixed point is **B = C**; the host seed intentionally has a different layout.
 A normal production `firth` likewise rebuilds to an identical executable.
 
-## Optional extensions and current limits
+## Native extended image
 
-The normal image includes the assembler's x87 and SSE emitters and the tested
-`libdl.f` integer/pointer call primitives. It does not include the higher-level
-`fmath.f` or `ffi.f` packages. Loader tests exercise the real A, B, C, and moved
-compiler images rather than a separate demonstration executable.
+Keep the base bootstrap unchanged. Build the extensions using an existing native
+compiler:
 
-`fmath.f` contains x87 stack operations, arithmetic, constants, single/double
-loads and stores, integer conversion, comparisons/classification, and rounding.
-Its floating stack uses x87 `ST(0)` through `ST(7)`, separate from the integer
-and return stacks. Floating literals/defining words, stack/error support, and
-full package verification remain work to complete.
+```sh
+sf build.f
+./firth-kernel 's" extended.f" run'
+./firth '20.5 21.5 f+ f. cr bye'
+```
 
-`ffi.f` contains System V integer-call/loader helpers, signature parsing,
-INTEGER/SSE/MEMORY aggregate classification, register/stack assignment, and
-wrapper emission. The intended ABI uses `rcx` for C argument four, aligns `rsp`
-to 16 bytes, and handles float arguments/results through XMM registers. The
-integer/pointer loader and call primitives now come from `libdl.f`; the
-higher-level signature and aggregate machinery still needs integration and ABI
-tests. Varargs, general struct-field
-layout syntax, odd-sized aggregate fragments, and narrow integer-return cleanup
-are incomplete or unverified. These sources are not a tested FFI available in
-the normal executable.
+Only the first command uses SwiftForth. `extended.f` asks the base executable to
+package `fmath.f`, then `ffi.f`, and rebuild to the official `./firth`. The files are
+compiled from source by native Firth; they are absent from seed A and base B.
+For another destination, run the words directly:
+
+```sh
+./firth-kernel 's" fmath.f" extend s" ffi.f" extend s" custom-firth" rebuild'
+./custom-firth 's" custom-firth.next" rebuild'
+cmp custom-firth custom-firth.next
+```
+
+`extend ( path-a path-n -- )` reads and stages a file without executing it. It
+appends that source before the final `build-finish`, inserting blank separators.
+The staging buffer keeps the current input and dictionary names intact. At
+rebuild, transient CLI dictionary entries are discarded before installing the
+new canonical package; source dependencies must be included in that package.
+Extensions become available in the newly generated executable. Their source
+is embedded, so later rebuilds need neither the original files nor SwiftForth.
+Adding a file again appends another copy; start from the base compiler when
+replacing an extension's source. The package must fit the source reservation.
+
+### Floating-point words
+
+`fmath.f` uses the eight x87 registers as an independent float stack. Memory and
+compiled constants use 64-bit doubles; `sf@`/`sf!` convert single precision and
+`df@`/`df!` are explicit double accessors. Keep at most eight live float values.
+
+The module supplies floating stack operations, arithmetic, comparisons, x87
+constants, classification, rounding, `s>f`, `f>s`, `>float`, `fliteral`,
+`fconstant`, `fvariable`, `floats`, `float+`, `falign`, `faligned`, `fdepth`,
+`fclear`, and `f.`. Floating variables have eight-byte alignment. Decimal tokens containing
+a decimal point or an E/D exponent are floating literals; an exponent marker
+without following digits denotes exponent zero, as in `42e`. `f>s` truncates
+toward zero while preserving the rounding mode. `f.` prints seventeen significant
+digits and a trailing space. Conversion and formatting lazily resolve `strtod`
+and `snprintf`; their process addresses are never saved in the executable.
+
+```forth
+
+\ Return a compiled floating constant.
+42.5 fconstant answer
+
+\ Add the constant to a floating argument.
+: add-answer
+    answer f+ ;
+
+1.5 add-answer f. cr
+```
+
+### Signature-driven C bindings
+
+`library name dll-name so-path` selects a library. The first two names preserve
+the existing binding-file syntax; only the shared-library path controls loading.
+`function: name ( arguments -- result )` defines a wrapper for that C symbol.
+Without a library selection, lookup uses `RTLD_DEFAULT`. Interactive and `run`
+input must put a declaration's complete signature on one line.
+
+| Signature token | Representation |
+| --- | --- |
+| `n`, `a` | Cell-sized integer or pointer on the data stack. |
+| `i`, `u` | C 32-bit integer; signed/unsigned extension on return. |
+| `%f` | Single-precision C argument/result on the float stack. |
+| `%%d` | Double-precision C argument/result on the float stack. |
+| `{N}` | N-byte aggregate of INTEGER-class fields, passed by a data-stack pointer. |
+| `{%N}`, `{%%N}` | Homogeneous float/double aggregate, N a multiple of 4/8. |
+| `d` as result | 128-bit integer, returned as low then high data-stack cells. |
+| Empty result | Void; the consumed arguments are removed and lower cells survive. |
+
+For example:
+
+```forth
+
+\ Select the system math library.
+library math math.dll libm.so.6
+
+\ Bind the C double cosine function.
+function: cos ( %%d -- %%d )
+
+0e cos f. cr
+```
+
+Argument order within each Firth stack follows the signature. Aggregate returns
+require a destination buffer pushed before the other data arguments and leave
+that buffer on top. Wrappers use the System V GP and XMM registers, spill overflow
+arguments to the C stack, support hidden aggregate return pointers, and preserve
+lower data and x87 values. Odd INTEGER aggregates use exact byte widths.
+
+Bindings included through `extend` are baked as source/data offsets, not resolved
+C pointers. On first call in each process, a wrapper opens its library and
+resolves its symbol into two zero-initialized cache cells. Libraries are retained
+for the process lifetime. Rebuilding after calls, restarting under ASLR, and
+moving ELF mappings preserve valid bindings and byte-identical compiler images.
+
+Limits are 32 arguments, eight scalar floating arguments, 255-byte names/paths,
+and aggregate sizes from 1 to 4096 bytes. Mixed-field aggregate layouts, packed
+misaligned fields, SSEUP/native vector types, long-double/complex signatures,
+Firth callbacks, and automatic variadic promotions are not implemented. Variadic
+calls must declare every argument with its actual promoted type. The compiler
+and lazy resolver are single-threaded.
+
+## Current limits
 
 The working implementation also has these bounds:
 

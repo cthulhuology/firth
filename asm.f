@@ -565,7 +565,7 @@
 : fstp-st, ( i - ) $dd ,c $d8 + ,c ; 	\ fstp st(i)
 
 \ memory forms (reg field = /digit, r/m = the [reg] operand; no REX so rax/rbp):
-: fmem,    ( mem digit op - ) ,c modr/m ;
+: fmem,    ( mem digit op - ) >r rex if rex, then r> ,c modr/m ;
 
 \ Fld   qword [mem]
 : fld-d,   ( mem - ) 0 $dd fmem, ; 	\ fld   qword [mem]
@@ -605,6 +605,27 @@
 
 \ Fldcw  word [mem]
 : fldcw,    ( mem - ) 5 $d9 fmem, ; 	\ fldcw  word [mem]
+
+\ Save and reset the x87 state in a 108-byte native call frame.
+: fnsave, ( mem -- ) 6 $dd fmem, ;
+
+\ Restore the x87 state without changing XMM return registers.
+: frstor, ( mem -- ) 4 $dd fmem, ;
+
+\ Save the x87 environment and tag word in a 28-byte buffer.
+: fnstenv, ( mem -- ) 6 $d9 fmem, ;
+
+\ Restore the x87 environment after inspecting the tag word.
+: fldenv, ( mem -- ) 4 $d9 fmem, ;
+
+\ Reset the x87 state without waiting for pending exceptions.
+: fninit, $db ,c $e3 ,c ;
+
+\ Call R11 with register arguments while preserving x87 values and native RSP.
+: ccall,
+    r10 rsp mov, rsp -16 #and, rsp 128 #sub, 0 [rsp] r10 mov,
+    16 [rsp] fnsave, 16 [rsp] fldcw, r11 call,
+    16 [rsp] frstor, rsp 0 [rsp] mov, ;
 
 \ Sized integer moves and scalar SSE instructions.
 : movw, ( dst src -- ) $66 ,c $8b $89 alu2n ; 	\ 16-bit mov (operand-size prefix before REX)
