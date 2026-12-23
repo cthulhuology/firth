@@ -39,15 +39,21 @@
 280 const >EXECUTE   \ xt to execute an xt
 288 const >ERROR     \ xt to compile a quit
 296 const >CALL      \ code cursor just past the last compiled call (; tail-call)
+304 const DS0       \ data-stack start (rbp; grows up)   -- populated at startup
+312 const RS0       \ return-stack start (rsp; grows down) -- populated at startup
 
-\ maximum value consts
+\ maximum value consts  (segment sizes match build.f; no real segment < 2MB)
 256  const |TIB|      \ max size of TIB in bytes
-500  const |CODE|     \ code pages
-250  const |DICT|     \ dictionary pages
-500  const |SOURCE|   \ source pages
-1000 const |DATA|     \ default data pages
+2560 const |CODE|     \ code pages       (10 MB)
+512  const |DICT|     \ dictionary pages (2 MB)
+2560 const |SOURCE|   \ source pages     (10 MB)
+5120 const |DATA|     \ data pages      (20 MB; data dwarfs code in real programs)
 4096 const |PAGE|     \ page size in bytes
-1    const |SCRATCH|  \ 1 page 
-2    const |STACK|    \ 2 pages per stack
+1    const |SCRATCH|  \ 1 page
+512  const |STACK|    \ pages per stack  (2 MB)
 1    const |GUARD|    \ 1 page per guard
+
+\ byte offset from the code-segment base to the header (data segment): code + dict
+\ + source + 3 stacks + 4 guards, in pages.  start computes r13 = rbx + |HDROFF|.
+|CODE| |DICT| + |SOURCE| + |STACK| 3 * + |GUARD| 4 * + |PAGE| * const |HDROFF|
 

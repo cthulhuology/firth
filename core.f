@@ -4,8 +4,9 @@
 
 \ initialize all of the variables and call main
 def start
-    org,
-    r13 'HEADER #mov,	\ need to figure out where elf loaded
+    org,			\ rbx = code-segment base (lea rbx,[rip-7])
+    r13 rbx mov,
+    r13 |HDROFF| #add,	\ r13 = header = code base + |HDROFF| (position-independent)
     rsp RS0 [r13] mov,
     rbp DS0 [r13] mov,
     r12 'CODE [r13] mov,
@@ -27,7 +28,7 @@ def quit ( -- )
         rdx rbx add,		\ compute absolute addr
         rdx call,               \ call 'ACCEPT
         rax 0 #cmp,
-        offset quit #je,       \ nothing to read: reset and wait
+        offset6 quit #je,       \ nothing to read: reset and wait
         \ todo: at end of source, revector >ACCEPT to an accept that waits on a
         \ todo: UI input buffer, instead of quit re-reading the same source
 
@@ -57,7 +58,7 @@ def quit ( -- )
     rcx >IN [r13] mov,	\ load >IN
     rdx #TIB [r13] mov,	\ load #TIB
     rcx rdx #cmp,
-    offset eval #jl,	\ eval next word if >IN < #TIB
+    offset6 eval #jl,	\ eval next word if >IN < #TIB
     offset refill #jmp,
 
 
@@ -245,7 +246,7 @@ def compile, ( xt  -- )
 >ERROR :HEADER
 def error ( -- )
     rax rax test,
-    offset quit #jg,		\ rax > 0: unknown token, quit
+    offset6 quit #jg,		\ rax > 0: unknown token, quit
     rax -8 [rbp] mov,		\ else drop the cell lookup pushed
     rbp -8 #add,
     ret,
@@ -375,7 +376,7 @@ def scratch> ( -- )
 def [ ( -- )
     rcx >SCRATCH [r13] mov,
     rcx rcx test,
-    offset >scratch #jz,	\ in code: divert (tail)
+    offset6 >scratch #jz,	\ in code: divert (tail)
     ret,			\ already in scratch: leave the save alone
 immediate
 
@@ -383,7 +384,7 @@ immediate
 def ] ( -- )
     rcx >SCRATCH [r13] mov,
     rcx rcx test,
-    offset scratch> #jnz,	\ in scratch: run the fragment (tail)
+    offset6 scratch> #jnz,	\ in scratch: run the fragment (tail)
     ret,			\ colon body / not diverted: nothing to do
 immediate
 
@@ -574,7 +575,7 @@ def to ( n "name" -- )
     \ todo: have real tooling. for bootstrap we trust the programmer not to
     \ todo: 'to' an undefined name or a non-value, so this guard can even go.
     rax rax test,
-    offset quit #jz,
+    offset6 quit #jz,
     rdx rax mov,
     rdx rbx add,
     rdx 10 #add,		\ setter = rbx + getter + |get|
@@ -612,7 +613,7 @@ def tailcall ( -- )
 def ; ( -- )
     rcx >CALL [r13] mov,
     r12 rcx cmp,		\ nothing emitted since the last call?
-    offset tailcall #jz,	\ yes: turn that call into a jmp (tail)
+    offset6 tailcall #jz,	\ yes: turn that call into a jmp (tail)
     rcx $C3 #mov,		\ no: plant a ret
     0 [r12] rcx movb,
     r12 1 #add,
@@ -743,4 +744,78 @@ def number? ( a u -- n flag )
     rcx -8 [rbp] mov,				\ n (nos) = acc
     rax -1 #mov,				\ flag (tos) = -1
     ret,
+
+\ ============================================================================
+\ structured control flow (if/then/else, do/loop)
+\
+\ These are the words asm.f (and higher layers) use BEFORE asm.f defines its own
+\ copies, so the target core must already provide them (see words.txt).  They are
+\ immediate compiling words: running one writes machine code straight to the code
+\ cursor r12 (as const, / ,stub do) and keeps the forward/back ref on the data
+\ stack across the eval loop.  The emitted bytes are identical to asm.f's versions
+\ (verified against the host assembler); only the ref bookkeeping differs (data
+\ stack here vs return stack in asm.f), which is invisible to the compiled output.
+\
+\ asm.f redefines these later (return-stack form); in the target that redefinition
+\ simply shadows these -- both emit the same code.
+\ ============================================================================
+
+\ if ( -- ref ) : drop the flag; jz past the true branch; leave the jz ref
+\ emits: 48 85 C0  48 8B 45 F8  48 8D 6D F8  0F 84 <rel32>   (test;drop;jz)
+def if ( -- ref )
+    rcx $48C08548 #mov, 0 [r12] rcx movl, r12 4 #add,	\ 48 85 C0 48
+    rcx $48F8458B #mov, 0 [r12] rcx movl, r12 4 #add,	\ 8B 45 F8 48
+    rcx $0FF86D8D #mov, 0 [r12] rcx movl, r12 4 #add,	\ 8D 6D F8 0F
+    rcx $84 #mov, 0 [r12] rcx movb, r12 1 #add,		\ 84  (jz opcode done)
+    r12 4 #add,						\ skip the rel32 placeholder
+    0 [rbp] rax mov, rbp 8 #add, rax r12 mov,		\ push ref = r12 (past the jz)
+    ret,
+immediate
+
+\ then ( ref -- ) : patch the pending jz/jmp rel32 at ref-4 to the cursor
+def then ( ref -- )
+    rdx r12 mov, rdx rax sub,				\ rdx = r12 - ref
+    -4 [rax] rdx movl,					\ *(ref-4) = rel32
+    rax -8 [rbp] mov, rbp -8 #add,			\ drop ref
+    ret,
+immediate
+
+\ else ( ref1 -- ref2 ) : jmp past the false branch; patch ref1 jz to here; new ref
+\ emits: E9 <rel32>   (jmp over the else body)
+def else ( ref1 -- ref2 )
+    rcx $E9 #mov, 0 [r12] rcx movb, r12 5 #add,		\ E9 + rel32 placeholder
+    rdx r12 mov, rdx rax sub, -4 [rax] rdx movl,	\ patch ref1 jz -> here (r12)
+    rax r12 mov,					\ new ref2 = r12 (the jmp)
+    ret,
+immediate
+
+\ do ( limit index -- ) : move the pair to the return stack; mark the loop top
+\ emits: 48 8B 4D F8  51  50  48 8B 45 F0  48 83 C5 F0
+def do ( limit index -- )
+    rcx $F84D8B48 #mov, 0 [r12] rcx movl, r12 4 #add,	\ mov rcx,[rbp-8]
+    rcx $8B485051 #mov, 0 [r12] rcx movl, r12 4 #add,	\ push rcx; push rax; (mov..)
+    rcx $8348F045 #mov, 0 [r12] rcx movl, r12 4 #add,	\ mov rax,[rbp-16]; (add..)
+    rcx $C5 #mov, 0 [r12] rcx movb, r12 1 #add,		\ C5
+    rcx $F0 #mov, 0 [r12] rcx movb, r12 1 #add,		\ F0  (add rbp,-16 done)
+    0 [rbp] rax mov, rbp 8 #add, rax r12 mov,		\ push loop-top ref = r12
+    ret,
+immediate
+
+\ loop ( ref -- ) : index++ ; jne back to ref while index<>limit; else drop the pair
+\ emits: 48 8B 4C 24 00  48 FF C1  48 89 4C 24 00  48 3B 4C 24 08  0F 85 <rel32>  48 83 C4 10
+def loop ( ref -- )
+    rcx $244C8B48 #mov, 0 [r12] rcx movl, r12 4 #add,	\ mov rcx,[rsp]
+    rcx $C1FF4800 #mov, 0 [r12] rcx movl, r12 4 #add,	\ 00 ; inc rcx
+    rcx $244C8948 #mov, 0 [r12] rcx movl, r12 4 #add,	\ mov [rsp],rcx
+    rcx $4C3B4800 #mov, 0 [r12] rcx movl, r12 4 #add,	\ 00 ; cmp rcx,..
+    rcx $24 #mov, 0 [r12] rcx movb, r12 1 #add,		\ 24
+    rcx $08 #mov, 0 [r12] rcx movb, r12 1 #add,		\ 08  (cmp rcx,[rsp+8] done)
+    rcx $0F #mov, 0 [r12] rcx movb, r12 1 #add,		\ jne opcode 0F
+    rcx $85 #mov, 0 [r12] rcx movb, r12 1 #add,		\ 85
+    rdx rax mov, rdx r12 sub, rdx -4 #add,		\ rel32 = ref - (r12+4)
+    0 [r12] rdx movl, r12 4 #add,			\ write the back rel32
+    rcx $10C48348 #mov, 0 [r12] rcx movl, r12 4 #add,	\ add rsp,16  (drop the pair)
+    rax -8 [rbp] mov, rbp -8 #add,			\ drop ref
+    ret,
+immediate
 

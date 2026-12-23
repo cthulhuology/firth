@@ -117,8 +117,8 @@
 	0 to rex dup 8 & if .b! rex, then
 	$ff ,c mod11 4 modr/m ;
 
-: #call, ( imm32 - ) $e8 imm32, ;
-: #jmp,  ( imm32 - ) $e9 imm32, ;
+: #call, ( imm32 - ) $e8 ,c imm32, ;	\ E8 opcode byte, then rel32
+: #jmp,  ( imm32 - ) $e9 ,c imm32, ;	\ E9 opcode byte, then rel32
 
 : #js,  ( imm32 - ) $0f ,c $88 ,c imm32, ;
 : #jns, ( imm32 - ) $0f ,c $89 ,c imm32, ;
@@ -198,18 +198,6 @@
 
 : movb, ( dst src -- ) $8a $88 alu2n ;
 : movl, ( dst src -- ) $8b $89 alu2n ;
-: movw, ( dst src -- ) $66 ,c $8b $89 alu2n ;	\ 16-bit mov (operand-size prefix before REX)
-
-\ load-form sized moves: dst is always the register (reg field), src the r/m.
-\ (alu2's store convention gives the wrong operand roles for these, so direct.)
-: movsxd, ( dst src -- )			\ dst(r64) <- sign-extend src(r/m32) ; REX.W 63 /r
-	over 8 & if .r! then  dup 8 & if .b! then
-	.w! rex, $63 ,c
-	dup $80 & ~ if mod11 then  swap modr/m ;
-: movzxw, ( dst src -- )			\ dst(r64) <- zero-extend src(r/m16) ; REX.W 0F B7 /r
-	over 8 & if .r! then  dup 8 & if .b! then
-	.w! rex, $0f ,c $b7 ,c
-	dup $80 & ~ if mod11 then  swap modr/m ;
 
 : inc,  ( reg - ) $ff 0 alu1 ;
 : dec,  ( reg - ) $ff 1 alu1 ;
@@ -249,7 +237,7 @@
 : setg,   ( - ) $0f ,c $9f ,c $c0 ,c ;	\ al = signed >
 : setge,  ( - ) $0f ,c $9d ,c $c0 ,c ;	\ al = signed >=
 : movzxb, ( - ) $48 ,c $0f ,c $b6 ,c $c0 ,c ;	\ movzx rax, al
-: org,    ( - ) $48 ,c $8d ,c $05 ,c  $f9ffffff imm32, ;	\ lea rbx,[rip-7]
+: org,    ( - ) $48 ,c $8d ,c $1d ,c  $fffffff9 imm32, ;	\ lea rbx,[rip-7] (REX.W 8D /rbx rip-rel, disp -7)
 
 \ --- x87 fpu (for fmath): values live on the FPU register stack ST(0)-ST(7) ---
 \ fixed-opcode forms:
@@ -289,25 +277,6 @@
 : fstcw,    ( mem - ) 7 $d9 fmem, ;	\ fnstcw word [mem]
 : fldcw,    ( mem - ) 5 $d9 fmem, ;	\ fldcw  word [mem]
 
-\ --- SSE / xmm (scalar) : the C FFI float path (x87 <-> memory <-> xmm) ---
-\ only xmm0-7 matter (the ABI's float arg/result registers).  movsd/movss move
-\ between an xmm reg and an xmm/memory operand; x87 values are staged through
-\ memory (fstp-d/-s then movsd/movss), so no direct fpu<->xmm move is needed.
-: xmm0 0 ;  : xmm1 1 ;  : xmm2 2 ;  : xmm3 3 ;
-: xmm4 4 ;  : xmm5 5 ;  : xmm6 6 ;  : xmm7 7 ;
-: ?rex, ( - ) rex if rex, then ;	\ emit REX only when a bit is set (xmm0-7 need none)
-\ mandatory-prefix two-byte-opcode form, modeled on alu2 but: prefix before REX,
-\ conditional REX (no forced .w!), 0F escape.  op1 = load (xmm<-r/m), op2 = store.
-: sse, ( dst src prefix op1 op2 -- )
-	to op2 to op1 ,c		\ emit the mandatory prefix first (before REX)
-	dup $80 & over $80 & or if .b? .r? else
-		dup 8 & if .r! then over 8 & if .b! then then
-	?rex, $0f ,c
-	rr? if mod11 then
-	mem? if swap op1 else op2 then ,c
-	modr/m ;
-: movsd, ( dst src -- ) $f2 $10 $11 sse, ;	\ scalar double  (F2 0F 10/11)
-: movss, ( dst src -- ) $f3 $10 $11 sse, ;	\ scalar single  (F3 0F 10/11)
 
 \ jump patching: internal forward references held on the return stack.  patch
 \ and resolve are immediate, and each pops its OWN return address, touches the
@@ -321,7 +290,40 @@
 \   usage:   patch   ... body ...   resolve
 : patch   $e9 ,c $cafebabe imm32, r> 'c >r >r ; immediate
 : resolve r> 'c r@ - 'code -4 + r> + imm32! >r ; immediate
-: offset 'c ' - ; immediate
+\ offset / offset6 ( "name" -- rel ) : rel32 displacement from the current cursor
+\ to word "name"'s xt, for a 5-byte (#call, / #jmp,) or 6-byte (#jCC,) instruction
+\ respectively -- i.e. target - (here + instr-size), the sign/size the CPU wants
+\ (cf. again/until, which compute the same for their backward jumps).
+: offset  ' 'c 5 + - ; immediate	\ #call, / #jmp,  (E8/E9 + rel32, 5 bytes)
+: offset6 ' 'c 6 + - ; immediate	\ #jCC,           (0F 8x + rel32, 6 bytes)
+
+\ --- case / of / endof / endcase (immediate; same return-stack juggle) ---
+\ the test value sits on the data stack.  an of..endof is literally an if..else;
+\ case leaves a 0 sentinel on the return stack; each endof leaves its exit jump
+\ there too; endcase drops the test and resolves every exit jump (down to the
+\ sentinel) to the point just past that drop -- so a matched of skips the drop.
+\ NOTE: defined BEFORE if/begin/while below so endcase's own resolve loop binds to
+\ the HOST's begin/while/repeat (not Firth's immediate ones, which would fire
+\ during this very definition).
+\ case ( -- ) : push the sentinel (no code emitted)
+: case r> 0 >r >r ; immediate
+\ of ( test x -- test | ) : if test=x, drop both and fall into the body; else drop
+\ x, keep test, jump past the body (ref left for endof).  ZF survives the x-drop.
+: of  -8 [rbp] rax cmp, rax -8 [rbp] mov, rbp -8 [rbp] lea, $cafebabe #jnz,
+      r> 'c >r >r
+      rax -8 [rbp] mov, rbp -8 #add, ; immediate
+\ endof ( -- ) : jump past endcase (ref left for endcase), resolve the of jump to
+\ here.  identical to else.
+: endof $cafebabe #jmp, r> 'c r@ - 'code -4 + r> + imm32! 'c >r >r ; immediate
+\ endcase ( -- ) : drop the test, then resolve every pending endof jump (popping
+\ refs until the 0 sentinel) to here (just past the drop).
+: endcase
+    rax -8 [rbp] mov, rbp -8 #add,	\ emit: drop the test value
+    r> 'c				\ RA -> data ; target = here  ( RA target )
+    begin r> ?dup while			\ pop refs until the 0 sentinel
+        over over - swap 'code + 4 - imm32!	\ resolve this ref to target
+    repeat
+    drop >r ; immediate			\ drop target, restore RA
 
 \ --- control flow (immediate; refs juggled on the return stack, like patch) ---
 \ the flag test+drop uses lea for the rbp step so the flag's ZF survives to #jz,
@@ -362,32 +364,6 @@
 : j'   0 [rbp] rax mov, rbp 8 #add, rax 24 [rsp] mov, ; immediate	\ -- outer limit
 \ unloop ( -- ) : discard the innermost loop pair (before an early exit)
 : unloop rsp 16 #add, ; immediate
-
-\ --- case / of / endof / endcase (immediate; same return-stack juggle) ---
-\ the test value sits on the data stack.  an of..endof is literally an if..else;
-\ case leaves a 0 sentinel on the return stack; each endof leaves its exit jump
-\ there too; endcase drops the test and resolves every exit jump (down to the
-\ sentinel) to the point just past that drop -- so a matched of skips the drop.
-\ case ( -- ) : push the sentinel (no code emitted)
-: case r> 0 >r >r ; immediate
-\ of ( test x -- test | ) : if test=x, drop both and fall into the body; else drop
-\ x, keep test, jump past the body (ref left for endof).  ZF survives the x-drop
-\ through the lea, as in if.
-: of  -8 [rbp] rax cmp, rax -8 [rbp] mov, rbp -8 [rbp] lea, $cafebabe #jnz,
-      r> 'c >r >r
-      rax -8 [rbp] mov, rbp -8 #add, ; immediate
-\ endof ( -- ) : jump past endcase (ref left for endcase), resolve the of jump to
-\ here.  identical to else.
-: endof $cafebabe #jmp, r> 'c r@ - 'code -4 + r> + imm32! 'c >r >r ; immediate
-\ endcase ( -- ) : drop the test, then resolve every pending endof jump (popping
-\ refs until the 0 sentinel) to here (just past the drop).
-: endcase
-    rax -8 [rbp] mov, rbp -8 #add,	\ emit: drop the test value
-    r> 'c				\ RA -> data ; target = here  ( RA target )
-    begin r> ?dup while			\ pop refs until the 0 sentinel
-        over over - swap 'code + 4 - imm32!	\ resolve this ref to target
-    repeat
-    drop >r ; immediate			\ drop target, restore RA
 
 \ exit ( -- ) : compile an early return into the current body
 : exit ret, ; immediate
