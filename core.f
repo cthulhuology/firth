@@ -1,7 +1,6 @@
+
 \ core.f
-
 \ include constants
-
 \ initialize all of the variables and call main
 def start
     org,			\ rbx = code-segment base, even when start is not first
@@ -19,6 +18,7 @@ def start
     rdx call,
     'c 1 + 0 #jmp,         \ main returning continues at quit (patched below)
 
+\ Return the running image code base.
 def code-origin ( -- a )
     0 [rbp] rax mov, rbp 8 #add, rax rbx mov,
     ret,
@@ -50,7 +50,6 @@ def scratch> ( -- )
     >SCRATCH [r13] rcx mov,	\ clear the saved cursor
     rdx call,			\ run the fragment; emitters advance r12
     ret,
-
 \ Resolve the startup continuation after the scratch helpers. The reference
 \ lives on the assembler data stack, so it survives scratch fragment returns.
 'c over 4 + - swap code-origin + imm32!
@@ -60,10 +59,10 @@ def quit ( -- )
     \ reset stacks
     rsp RS0 [r13] mov,
     rbp DS0 [r13] mov,
+    offset >scratch #call,
 
+    \ Read the next input buffer while preserving the fragment result.
     def refill
-        rcx COLON-OPEN [r13] mov, rcx rcx test, 5 #jnz,
-        offset >scratch #call,  \ start scratch unless a colon body continues
         \ The reader returns a length in tos; preserve the fragment result.
         0 [rbp] rax mov, rbp 8 #add,
         \ read input
@@ -74,37 +73,35 @@ def quit ( -- )
         offset6 quit #je,       \ nothing to read: reset and wait
         \ todo: at end of source, revector >ACCEPT to an accept that waits on a
         \ todo: UI input buffer, instead of quit re-reading the same source
-
         rax -8 [rbp] mov, rbp -8 #add,
 
     \ lookup words and eval loop
     def eval
         rdx >LOOKUP [r13] mov,	\ load 'LOOKUP xt
         rdx rbx add,            \ fixup address
-        rdx call,               \ 
-
+        rdx call,               \
         rdx >EXECUTE [r13] mov, \ EXECUTE xt < 0
 	rdx rbx add,
-	rdx call,		  
-
+	rdx call,
         rdx >COMPILE, [r13] mov, \ COMPILE xt > 0
         rdx rbx add,
         rdx call,
-
         rdx >NUMBER, [r13] mov, \ LITERAL xt == 0
         rdx rbx add,            \ return 0  if quit
         rdx call,		\ return -1 if compiled
-    
         rdx >ERROR [r13] mov,	\ if tos >0, throw error!
         rdx rbx add,
-        rdx call,               \ error should exit / quit	
-        
+        rdx call,               \ error should exit / quit
     \ check if end of the input buffer
     rcx >IN [r13] mov,	\ load >IN
     rdx #TIB [r13] mov,	\ load #TIB
     rcx rdx cmp,
     offset6 eval #jl,	\ eval next word if >IN < #TIB
-    offset scratch> #call,   \ the input boundary closes and runs scratch
+    \ A scratch boundary runs its fragment and selects fresh scratch. A
+    \ permanent-code boundary keeps emitting in place across the next refill.
+    rcx >SCRATCH [r13] mov, rcx rcx test, 10 #jz,
+    offset scratch> #call,
+    offset >scratch #call,
     rcx 320 [r13] mov, rcx rcx test, 7 #jz,
     248 [r13] rcx mov,
     rcx 328 [r13] mov, rcx rcx test, 7 #jz,
@@ -126,7 +123,6 @@ def quit ( -- )
     360 [r13] rcx mov,
     offset refill #jmp,
 
-
 \ publish the code cursor (r12 - rbx, an org-relative xt) into header field n,
 \ then drop n. Used as >ACCEPT :HEADER before def accept. Hooks stay pending
 \ until the input boundary, so dispatch never enters an unfinished body. An
@@ -141,11 +137,12 @@ def :HEADER ( n -- )
     rax -8 [rbp] mov,		\ drop n
     rbp -8 #add,
     ret,
-
 \ the vectored reader. no syscall: input is already resident. this variant
 \ points 'TIB at the source segment; other variants point it at a UI input
 \ buffer or at freshly loaded source. resets the per-word cursors, returns len
 >ACCEPT :HEADER
+
+\ Read the preloaded source buffer through the reader hook.
 def accept ( -- n )
     rdx rdx xor,		\ clear #IN >IN IN> 'LINE
     #IN [r13] rdx mov,
@@ -160,10 +157,24 @@ def accept ( -- n )
     #LINE [r13] rdx mov,	\ #LINE = 1
     ret,
 
+\ Select scratch when a newline terminates an empty or whitespace-only line.
+\ RCX is the newline's input offset; the parser saves it around this call.
+\ Leave the cached data-stack TOS untouched.
+def blank-line
+    r8 rcx mov,
+    'c
+    r8 r8 test, offset6 >scratch #jz,
+    r8 dec,
+    r9 'TIB [r13] mov, r9 r8 add,
+    r10 r10 xor, r10 0 [r9] movb,
+    r10 10 #cmp, offset6 >scratch #je,
+    r10 32 #cmp, 1 #jle, ret,
+    'c 5 + - #jmp,
+
 \ parse the next word in 'TIB from >IN: skip leading whitespace (byte <= 32),
 \ set IN> at the word start, scan to the next whitespace, set #IN. >IN is left
 \ just past the word. leaves the data stack alone; bounded by #TIB.
-\ todo: track \n to maintain #LINE / 'LINE for error reporting.
+\ A blank physical line selects scratch while ordinary newlines keep context.
 def parse ( "name" -- )
     \ --- skip leading whitespace ---
     'c					\ compile-time: loop top L1 on the data stack
@@ -180,6 +191,7 @@ def parse ( "name" -- )
     \ whitespace: track newlines for error reporting
     r10 10 #cmp,
     5 #je, patch			\ char == 10: run the newline block; else skip it
+    rcx push, offset blank-line #call, rcx pop,
     rdx #LINE [r13] mov,
     rdx 1 #add,
     #LINE [r13] rdx mov,		\ #LINE++
@@ -218,11 +230,12 @@ def parse ( "name" -- )
     rcx rdx sub,			\ rcx = >IN - IN>  (word length)
     #IN [r13] rcx mov,
     ret,
-
 \ parse the next word, then search the dictionary for it. push the old tos and
 \ leave the word's xt (sign = immediate flag) or 0 if not found. entry 0 is the
 \ 0 0 0 sentinel at 'DICT, so a zero xt means we've run off the end.
 >LOOKUP :HEADER
+
+\ Find the newest dictionary entry matching the next token.
 def lookup ( -- xt )
     offset parse #call,			\ parse the next word -> IN> #IN
     0 [rbp] rax mov,			\ push old tos
@@ -255,10 +268,11 @@ def lookup ( -- xt )
     resolve				\ fd: match -> end
     resolve				\ nf: not found -> end
     ret,
-
 \ execute, : the eval dispatch hook. run the word only if it is immediate
 \ (xt < 0), leaving -1; otherwise leave the xt for compile,.
 >EXECUTE :HEADER
+
+\ Dispatch an immediate execution token during compilation.
 def execute, ( xt -- )
     rax rax test,
     1 #js,			\ xt < 0: skip the ret, fall into the body
@@ -288,9 +302,10 @@ def execute ( xt -- )
     rax -8 [rbp] mov,		\ drop xt (rax = nos)
     rbp -8 #add,
     rdx jmp,			\ tail-jump to the word
-
 \ compile a call to an xt if positive, else leave it
 >COMPILE, :HEADER
+
+\ Compile a relative call for a positive execution token.
 def compile, ( xt  -- )
     rax rax test,
     1 #jg,			\ xt > 0: skip the ret, fall into the body
@@ -307,15 +322,15 @@ def compile, ( xt  -- )
     >CALL [r13] r12 mov,	\ ; tail-call contract
     rax -1 #mov,
     ret,
-
 >ERROR :HEADER
+
+\ Finish a handled token or restart after an invalid token.
 def error ( -- )
     rax rax test,
     offset6 quit #jg,		\ rax > 0: unknown token, quit
     rax -8 [rbp] mov,		\ else drop the cell lookup pushed
     rbp -8 #add,
     ret,
-
 
 \ compile code
 def ,code ( n -- )
@@ -347,7 +362,6 @@ def lit, ( n -- )
     0 [r12] rax mov, r12 8 #add,
     rax -8 [rbp] mov, rbp -8 #add, \ consume the compiler operand
     ret,
-
 \ Compile a numeric literal: parse the token (at 'TIB+IN>, length #IN) as a
 \ decimal, a leading '-' decimal, or a leading '$' hex number; compile it with
 \ lit, and leave -1. leave 0 for an empty token, 1 if it is not a number.
@@ -355,6 +369,8 @@ def lit, ( n -- )
 \ 7 - ; then every digit does $30 - . a lone - or $ is a dictionary word, so
 \ lookup catches it before number, is reached.
 >NUMBER, :HEADER
+
+\ Compile an unresolved decimal or hexadecimal numeric token.
 def number, ( xt -- flag )
     rax rax test,
     1 #jz,                    \ only an unresolved lookup is numeric
@@ -416,8 +432,6 @@ def number, ( xt -- flag )
     rax -1 #mov,		\ leave -1 (compiled a literal)
     ret,
 
-   
-
 \ set immediate
 def mark-immediate ( -- )
     offset scratch> #call,  \ finish a pending primitive body before marking it
@@ -444,12 +458,12 @@ def [ ( -- )
     ret,			\ already in scratch: leave the save alone
 immediate
 
-\ close the scratch fragment and run it; in a colon body there is none
+\ Close and run scratch; at a permanent cursor there is no fragment to run.
 def ] ( -- )
     rcx >SCRATCH [r13] mov,
     rcx rcx test,
     offset6 scratch> #jnz,	\ in scratch: run the fragment (tail)
-    ret,			\ colon body / not diverted: nothing to do
+    ret,			\ permanent code / not diverted: nothing to do
 immediate
 
 \ emit an unnamed constant verb: push ; mov rax,n ; ret	 (19 bytes)
@@ -558,28 +572,23 @@ def value ( n "name" -- )
     >DATA [r13] rdx mov,	\ >DATA += 8
     rax -8 [rbp] mov,		\ drop n
     rbp -8 #add,
-
     0 [rbp] rax mov,		\ push off
     rbp 8 #add,
     rax r10 mov,
     offset const, #call,	\ 1) shadow: const, of off
-
     offset entry, #call,	\ name the getter (xt = r12 = get stub)
-
     rcx r12 mov,
     rcx 19 #sub,		\ shadow is |const| bytes back
     rdx offset7 @d #lea,		\ @d absolute
     0 [rbp] rax mov, rbp 8 #add, rax rcx mov,	\ push shadow
     0 [rbp] rax mov, rbp 8 #add, rax rdx mov,	\ push @d
     offset ,stub #call,		\ 2) get: call shadow ; jmp @d
-
     rcx r12 mov,
     rcx 29 #sub,		\ shadow is |const|+|get| bytes back
     rdx offset7 !d #lea,		\ !d absolute
     0 [rbp] rax mov, rbp 8 #add, rax rcx mov,
     0 [rbp] rax mov, rbp 8 #add, rax rdx mov,
     offset ,stub #call,		\ 3) set: call shadow ; jmp !d
-
     offset >scratch #call,		\ reopen scratch
     ret,
 immediate
@@ -660,11 +669,10 @@ def to ( n "name" -- )
     ret,
 immediate
 
-\ Begin a colon definition in permanent code; ; closes it and resumes scratch.
+\ Add a label in permanent code. Adjacent labels may share code or fall through.
 def : ( "name" -- )
     offset scratch> #call,		\ run any pending fragment, r12 -> code
     offset entry, #call,	\ parse the name, lay the entry (xt = r12)
-    rcx 1 #mov, COLON-OPEN [r13] rcx mov,
     ret,
 immediate
 
@@ -677,14 +685,13 @@ def tailcall ( -- )
     >CALL [r13] rcx mov,	\ consume it; a following ; must not re-fire
     ret,
 
-\ Close the definition and resume input compilation in scratch. Always emit
-\ ret: a branch may target the end even when the last instruction was a call.
+\ Emit a return at the current cursor without changing emission context.
+\ Returns can occur in branches; subsequent code and labels remain contiguous.
 def ; ( -- )
-    rcx rcx xor, COLON-OPEN [r13] rcx mov,
     rcx $C3 #mov,
     0 [r12] rcx movb,
     r12 1 #add,
-    offset >scratch #jmp,
+    ret,
 immediate
 
 \ tick: parse the next word and leave its xt (0 if not found) -- i.e. lookup.
@@ -844,14 +851,13 @@ def number? ( a u -- n flag )
 \ structured control flow (if/then/else, do/loop)
 \
 \ These are the words asm.f (and higher layers) use BEFORE asm.f defines its own
-\ copies, so the target core must already provide them (see words.txt).  They are
+\ copies, so the target core must already provide them (see FIRTH.md). They are
 \ immediate compiling words: running one writes machine code straight to the code
 \ cursor r12 (as const, / ,stub do) and keeps the forward/back ref on the data
 \ stack across the eval loop. References are absolute addresses, matching the
 \ shared assembler's mark/resolve convention. asm.f replaces these bootstrap
 \ implementations without changing the reference representation.
 \ ============================================================================
-
 \ if ( -- ref ) : drop the flag; jz past the true branch; leave the jz ref
 \ emits: 48 85 C0  48 8B 45 F8  48 8D 6D F8  0F 84 <rel32>   (test;drop;jz)
 def if ( -- ref )
@@ -911,7 +917,6 @@ def loop ( ref -- )
     ret,
 immediate
 
-
 \ Comments consume source during compilation, including in scratch fragments.
 def \ ( "rest-of-line" -- )
     rcx >IN [r13] mov,
@@ -927,7 +932,8 @@ def \ ( "rest-of-line" -- )
     ret,
 immediate
 
-def ( \ consume through the closing parenthesis
+\ Consume through the closing parenthesis
+def ( \ consume through the closing parenthesis )
     rcx >IN [r13] mov,
     'c
     rdx #TIB [r13] mov, rcx rdx cmp, 5 #jl, patch
@@ -947,6 +953,7 @@ def begin ( -- ref )
     ret,
 immediate
 
+\ Emit an unconditional branch back to a loop reference.
 def again ( ref -- )
     rcx $E9 #mov, 0 [r12] rcx movb,
     rax r12 sub, rax 5 #sub, 1 [r12] rax movl, r12 5 #add,
@@ -954,10 +961,12 @@ def again ( ref -- )
     ret,
 immediate
 
+\ Emit a conditional loop exit and retain the loop reference.
 def while ( -- ref )
     offset if #jmp,
 immediate
 
+\ Branch back to the loop reference and resolve its exit.
 def repeat ( begin-ref exit-ref -- )
     rax -8 [rbp] xchg,
     offset again #call,
@@ -969,11 +978,13 @@ def code-offset ( -- n )
     0 [rbp] rax mov, rbp 8 #add, rax r12 mov, rax rbx sub,
     ret,
 
+\ Set the emission cursor from a code-relative offset.
 def code-offset! ( n -- )
     r12 rbx mov, r12 rax add,
     rax -8 [rbp] mov, rbp -8 #add,
     ret,
 
+\ Return to the native caller.
 def return
     ret,
 
@@ -982,6 +993,7 @@ def 'c
     offset code-offset #call, offset return #jmp,
     offset code-offset! #jmp,
 
+\ Access the running image code base.
 def 'code
     offset code-origin #call, offset return #jmp,
 
@@ -991,11 +1003,13 @@ def rel5 ( xt -- displacement )
     rax rbx add, rax r12 sub, rax 5 #sub,
     ret,
 
+\ Calculate a displacement for a six-byte relative instruction.
 def rel6 ( xt -- displacement )
     rax rax test, 3 #jns, rax neg,
     rax rbx add, rax r12 sub, rax 6 #sub,
     ret,
 
+\ Emit a five-byte-instruction displacement for the named word.
 def offset, ( "name" -- )
     offset lookup #call,
     offset lit, #call,
@@ -1005,6 +1019,7 @@ def offset, ( "name" -- )
     ret,
 immediate
 
+\ Emit a six-byte-instruction displacement for the named word.
 def offset6, ( "name" -- )
     offset lookup #call,
     offset lit, #call,
@@ -1020,15 +1035,18 @@ def offset ( "name" -- )
     offset, offset, #jmp,
 immediate
 
+\ Compile a six-byte-instruction displacement for the named word.
 def offset6 ( "name" -- )
     offset, offset6, #jmp,
 immediate
 
+\ Calculate a displacement for a seven-byte relative instruction.
 def rel7 ( xt -- displacement )
     rax rax test, 3 #jns, rax neg,
     rax rbx add, rax r12 sub, rax 7 #sub,
     ret,
 
+\ Emit a seven-byte-instruction displacement for the named word.
 def offset7, ( "name" -- )
     offset lookup #call,
     offset lit, #call,
@@ -1038,6 +1056,7 @@ def offset7, ( "name" -- )
     ret,
 immediate
 
+\ Compile a seven-byte-instruction displacement for the named word.
 def offset7 ( "name" -- )
     offset, offset7, #jmp,
 immediate

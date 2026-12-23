@@ -1,27 +1,45 @@
+
 \ Firth's native self-image builder. No host interpreter or external assembler
 \ participates after the seed starts. The canonical source package is resident
 \ at 'SOURCE, followed by no transient input in generated images.
-
+\ Return the live dictionary append cursor.
 def dictionary-here ( -- a )
     0 [rbp] rax mov, rbp 8 #add, rax r14 mov,
     ret,
 
+\ Reset stacks and enter evaluation of the rebuild source.
 def compiler-enter
     rsp RS0 [r13] mov, rbp DS0 [r13] mov, rax rax xor,
     offset >scratch #call,
     offset eval #jmp,
 
+\ Terminate a rebuild on an unknown source token.
 def build-error
     rax rax test, offset6 error #jle,
     rdi 65 #mov, rax 60 #mov, syscall,
 
+\ Report an image-build failure and exit.
 : die ( a n -- ) 2 -rot sys_write, drop 70 sys_exit, ;
+
+\ Require a valid image-build invariant.
 : require ( flag -- ) 0= if s" invalid self-image" die then ;
+
+\ Round a byte length up to the next page.
 : align-page |PAGE| 1- + |PAGE| / |PAGE| * ;
+
+\ Return the new image code base.
 : build-base BUILD-CODE @d ;
+
+\ Return the new image offset within the running compiler.
 : build-offset build-base code-origin - ;
+
+\ Return the new image code length.
 : code-length BUILD-END @d build-base - ;
+
+\ Return the new image dictionary length including its sentinel.
 : dictionary-length dictionary-here BUILD-DICT @d - 24 + ;
+
+\ Return the persistent source base.
 : source-origin 'SOURCE @d ;
 
 \ Header entries must refer to definitions emitted in this build.
@@ -36,22 +54,40 @@ def build-error
         24 -
     repeat
     drop s" unresolved target definition" die ;
+
+\ Return a new dictionary execution token relative to the new image.
 : rebased-xt ( a n -- xt ) newest @ dup 0 < if build-offset + else build-offset - then ;
 
 \ A separate zeroed page holds the output headers; live compiler state and
 \ process pointers never enter the serialized data header.
 : oh OUTPUT-HEADER @d ;
+
+\ Store a cell in the temporary ELF header.
 : oh! ( n off -- ) oh + ! ;
+
+\ Store a 32-bit field in the temporary ELF header.
 : oh32! ( n off -- ) oh + l! ;
+
+\ Store a 16-bit field in the temporary ELF header.
 : oh16! ( n off -- ) oh + >r dup $ff and r@ c! 8 rshift r> 1+ c! ;
+
+\ Store a field in the saved data header.
 : data! ( n off -- ) oh 4096 + + ! ;
+
+\ Return the image output descriptor.
 : output ( -- fd ) OUTPUT-FD @d ;
+
+\ Write all bytes to the image output descriptor.
 : write-all ( a n -- )
     begin dup 0 > while
         2dup output -rot sys_write, dup 0 > require /string
     repeat 2drop ;
+
+\ Write bytes followed by zero padding to the next page.
 : write-padded ( a n -- )
     dup >r write-all r@ align-page r> - oh 8192 + swap write-all ;
+
+\ Fill an ELF load segment and advance output offsets.
 : segment ( flags va len memsz -- )
     OUTPUT-INDEX @d 56 * 64 + >r
     r@ 40 + oh! dup r@ 32 + oh!
@@ -60,16 +96,31 @@ def build-error
     r@ 4 + oh32! 1 r@ oh32!
     |PAGE| r> 48 + oh!
     OUTPUT-INDEX @d 1+ OUTPUT-INDEX !d ;
+
 \ Segment file offsets are assigned separately, before segment advances them.
 : program-header ( flags va len memsz -- )
     OUTPUT-OFFSET @d OUTPUT-INDEX @d 56 * 72 + oh!
     segment ;
+
+\ Return the preferred ELF code mapping address.
 : code-va $401000 ;
+
+\ Calculate the preferred dictionary mapping address.
 : dict-va code-va |CODE| |PAGE| * + ;
+
+\ Calculate the preferred source mapping address.
 : source-va dict-va |DICT| |PAGE| * + ;
+
+\ Calculate the preferred data-header mapping address.
 : header-va code-va |HDROFF| + ;
+
+\ Calculate the data-stack mapping address.
 : ds-va source-va |SOURCE| |PAGE| * + |PAGE| + ;
+
+\ Calculate the return-stack mapping address.
 : rs-va ds-va |STACK| |PAGE| * + |PAGE| + ;
+
+\ Construct fresh ELF and runtime headers for the new image.
 : prepare-headers
     0 12288 3 34 -1 0 sys_mmap, dup 0 > require OUTPUT-HEADER !d
     $464c457f 0 oh32! $10102 4 oh32!
@@ -100,6 +151,8 @@ def build-error
     s" compile," rebased-xt >COMPILE, data!
     s" execute," rebased-xt >EXECUTE data!
     s" build-error" rebased-xt >ERROR data! ;
+
+\ Serialize dictionary entries with new-image execution tokens.
 : write-dictionary
     oh 8192 + 24 write-all
     BUILD-DICT @d
@@ -109,21 +162,31 @@ def build-error
         oh 512 + 24 write-all 24 +
     repeat drop
     dictionary-length align-page dictionary-length - oh 8192 + swap write-all ;
+
+\ Create the requested executable output file.
 : open-output
     BUILD-OUTPUT @d 577 448 sys_open, dup 0 >= require OUTPUT-FD !d ;
+
+\ Write the executable headers, code, dictionary, and sources.
 : write-image
     prepare-headers open-output
     oh 4096 write-all build-base code-length write-padded
     write-dictionary source-origin #BUILD-SOURCE @d write-padded
     oh 4096 + 4096 write-all
     output sys_close, 0= require ;
+
+\ Exercise recursive calls for the native compiler self-check.
 : self-recurse dup if 1- self-recurse else drop 42 then ;
+
+\ Check arithmetic, recursion, and compiler behavior in the running image.
 : self-check
     code-origin |HDROFF| + 'DATA @d = require
     $123456789abcdef0 56 rshift 18 = require
     s" self-image" s" self-image" compare 0= require
     3 self-recurse 42 = require
     0 7 0 do i + loop 2 * 42 = require ;
+
+\ Compile the embedded canonical sources into a new image.
 : rebuild-code
     mark BUILD-CODE !d dictionary-here BUILD-DICT !d
     8192 >DATA !d nop,
@@ -131,6 +194,8 @@ def build-error
     0 >IN !d 0 #IN !d 0 IN> !d
     ['] build-error >ERROR !d
     compiler-enter ;
+
+\ Finish the compiled image, install its entry points, and serialize it.
 : build-finish
     mark BUILD-END !d
     write-image 0 sys_exit, ;
