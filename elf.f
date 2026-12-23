@@ -1,270 +1,340 @@
 
-\ elf.f
-\
-\ Emit a dynamically-linked x86-64 ELF executable with libdl support.
-\
-\ Phase-5 ELF writer.  For now it builds a self-contained *proof* program (not
-\ yet the full Firth image): the binary links libc, calls __libc_start_main for
-\ libc init, then dlopen()s a test .so, dlsym()s a function and returns its
-\ result.  The dynamic-link machinery here -- .interp / .hash / .dynsym /
-\ .dynstr / .rela.dyn (R_X86_64_GLOB_DAT) / .dynamic + the resolved imports
-\ table -- is exactly what the full image needs.  The imports table is the
-\ LIBDL table  [ __libc_start_main dlopen dlsym dlclose dlerror ]  so Firth's
-\ LIBDL header field = imports-table-VA + 8  (then [LIBDL+0]=dlopen,
-\ [LIBDL+8]=dlsym, [LIBDL+16]=dlclose, [LIBDL+24]=dlerror -- the dl* layout).
-\
-\ The startup code is hand-assembled to bytes (Firth's asm.f is not a host lib),
-\ modeled on ~/forth/native (GLOB_DAT imports + loader table) and
-\ ~/forth/minimal/forth-elf.f (field layout).  Run on the SwiftForth host:
-\
-\   cc -shared -fPIC -o libtest.so test.c
-\   sf elf.f ; chmod +x firth-elf
-\   LD_LIBRARY_PATH=. ./firth-elf ; echo $?     \ -> 5 = firth_add(2,3)
-decimal
+\ SwiftForth bootstrap image library for build.f and the oracle.
+\ Packages the compiler, writes a dynamically linked ELF, and shares loader
+\ metadata construction with native rebuilds through elf-layout.f.
 include ansi.f
+-1 to bootstrap-library
+include bootstrap.f
+ansi-host-controls
 
-\ --- image buffer + little-endian stores at file offsets ---
-\ Set the imgsize constant.
-$2000 constant imgsize
+\ Bind the host libc mkdtemp function.
+function: mkdtemp ( z -- a )
 
-\ Reserve storage for img.
-create img imgsize allot
-img imgsize erase
+\ Bind the host libc chmod function.
+function: chmod ( z mode -- n )
 
-\ Store one byte in the image buffer at a file offset.
-: c!! ( byte off -- ) img + c! ;
+\ Bind the host libc unlink function.
+function: unlink ( z -- n )
 
-\ Store a little-endian 16-bit field in the image buffer.
-: h!! ( half off -- ) >r dup $ff and r@ c!!  8 rshift $ff and r> 1+ c!! ;
+\ Bind the host libc rmdir function.
+function: rmdir ( z -- n )
 
-\ Store a little-endian 32-bit field in the image buffer.
-: w!! ( word off -- ) >r dup $ffff and r@ h!!  16 rshift $ffff and r> 2 + h!! ;
+\ Report an unknown seed input token and exit with status 125.
+def seed-error
+    rax rax test, offset6 error #jle,
+    rdi 2 #mov, rsi 'TIB [r13] mov, rcx IN> [r13] mov, rsi rcx add,
+    rdx #IN [r13] mov, rax 1 #mov, syscall,
+    rdi 125 #mov, rax 60 #mov, syscall,
 
-\ Store a little-endian 64-bit field in the image buffer.
-: x!! ( xword off -- ) >r dup $ffffffff and r@ w!!  32 rshift r> 4 + w!! ;
+\ Bootstrap constants become callable target constants, using the same source.
+: oracle-constant ( n "name" -- )
+    bl word count 'c fw-add
+    0 [rbp] rax mov, rbp 8 #add, rax swap #mov, ret, ;
 
-\ Buffer is zeroed -> strings are NUL terminated
-: str!! ( addr len off -- ) img + swap move ;	\ buffer is zeroed -> strings are NUL terminated
+\ Create a shared host or target named constant.
+: const oracle-constant ;
+include const.f
 
-\ --- fixed load layout (ET_EXEC at 0x400000; file offset == vaddr - base) ---
-\ Set the base constant.
-$400000 constant base
+\ Initialize the kernel-size state.
+0 value kernel-size
 
-\ Convert an ELF file offset to its mapped virtual address.
-: va ( off -- vaddr ) base + ;
+\ Reserve storage for kernel-template.
+create kernel-template 65536 allot
 
-\ "/lib64/ld-linux-x86-64.so.2"
-$100  constant interp-off	\ "/lib64/ld-linux-x86-64.so.2"
+\ Reserve storage for header-template.
+create header-template |PAGE| allot
 
-\ Set the hash-off constant.
-$200  constant hash-off
+\ Save the assembled kernel and initial runtime header.
+: snapshot-kernel
+    'c to kernel-size kernel-size 65536 > abort" seed kernel too large"
+    'image kernel-template kernel-size move
+    'HEADER header-template |PAGE| move ;
+snapshot-kernel
 
-\ 6 syms x 24
-$300  constant dynsym-off	\ 6 syms x 24
+\ Set the dictionary-image constant.
+'image |CODE| pages + constant dictionary-image
 
-\ Set the dynstr-off constant.
-$400  constant dynstr-off
+\ Set the source-image constant.
+'image |CODE| |DICT| + pages + constant source-image
 
-\ 5 relocs x 24
-$500  constant rela-off		\ 5 relocs x 24
+\ Reserve storage for zero-page.
+create zero-page |PAGE| allot zero-page |PAGE| erase
 
-\ 10 tags x 16
-$600  constant dynamic-off	\ 10 tags x 16
+\ Look up a required word in the host target dictionary.
+: target-xt ( a u -- xt ) fw-find 0= abort" missing target word" ;
 
-\ Imports table: 5 slots x 8
-$700  constant got-off		\ imports table: 5 slots x 8
+\ Set the accept-xt constant.
+s" accept" target-xt constant accept-xt
 
-\ "libtest.so\0firth_add\0"
-$800  constant strs-off		\ "libtest.so\0firth_add\0"
+\ Set the quit-xt constant.
+s" quit" target-xt constant quit-xt
 
-\ _start
-$1000 constant text-off		\ _start
+\ Set the error-xt constant.
+s" seed-error" target-xt constant error-xt
 
-\ Main
-$1080 constant main-off		\ main
+\ Read an entire file into newly allocated host memory.
+: slurp ( a u -- a u )
+    r/o bin open-file throw >r
+    r@ file-size throw drop dup allocate throw swap
+    2dup r@ read-file throw over <> abort" short source read"
+    r> close-file throw ;
 
-\ Set the symsz constant.
-24 constant symsz
+\ Cache the asm.f source for the compiler oracle.
+s" asm.f" slurp 2constant assembler$
 
-\ Set the relasz constant.
-24 constant relasz
+\ Cache the const.f source for the compiler oracle.
+s" const.f" slurp 2constant constants$
 
-\ __libc_start_main
-got-off      va constant lsm-slot	\ __libc_start_main
+\ Cache the core.f source for the compiler oracle.
+s" core.f" slurp 2constant core$
 
-\ Set the dlopen-slot constant.
-got-off 8  + va constant dlopen-slot
+\ Cache the alu.f source for the compiler oracle.
+s" alu.f" slurp 2constant arithmetic$
 
-\ Set the dlsym-slot constant.
-got-off 16 + va constant dlsym-slot
+\ Cache the syscall.f source for the compiler oracle.
+s" syscall.f" slurp 2constant syscalls$
 
-\ Set the dlclose-slot constant.
-got-off 24 + va constant dlclose-slot
+\ Cache the shared ELF metadata writer for native compilation.
+s" elf-layout.f" slurp 2constant elf-writer$
 
-\ Set the dlerror-slot constant.
-got-off 32 + va constant dlerror-slot
+\ Cache the native C call and libdl primitives.
+s" libdl.f" slurp 2constant libdl$
 
-\ --- dynamic string table (returns each name's offset) ---
-\ Initialize the dynstr-len state.
-0 value dynstr-len
+\ Cache the image.f source for the compiler oracle.
+s" image.f" slurp 2constant image-builder$
 
-\ Append a NUL-terminated name to the dynamic string table.
-: +str ( addr len -- stroff )
-    dynstr-len >r
-    2dup dynstr-off r@ + str!!
-    nip 1+ r@ + to dynstr-len
-    r> ;
-1 to dynstr-len				\ leading NUL
+\ Cache the cli.f source for the compiler oracle.
+s" cli.f" slurp 2constant cli$
 
-\ Set the n-lsm constant.
-s" __libc_start_main" +str constant n-lsm
+\ Initialize the input-size state.
+0 value input-size
 
-\ Set the n-dlopen constant.
-s" dlopen"            +str constant n-dlopen
+\ Initialize the first-size state.
+0 value first-size
 
-\ Set the n-dlsym constant.
-s" dlsym"             +str constant n-dlsym
+\ Initialize the second-size state.
+0 value second-size
 
-\ Set the n-dlclose constant.
-s" dlclose"           +str constant n-dlclose
+\ Initialize the source-size state.
+0 value source-size
 
-\ Set the n-dlerror constant.
-s" dlerror"           +str constant n-dlerror
+\ Initialize the dictionary-size state.
+0 value dictionary-size
 
-\ Set the n-libc constant.
-s" libc.so.6"         +str constant n-libc
+\ Append bytes to the pending target source buffer.
+: source+ ( a u -- ) dup >r source-image input-size + swap move r> input-size + to input-size ;
 
-\ --- one undefined FUNC symbol + its R_X86_64_GLOB_DAT relocation ---
-\ Initialize the sym# state.
-1 value sym#
+\ Append a newline to the pending target source buffer.
+: newline 10 source-image input-size + c! input-size 1+ to input-size ;
 
-\ Create an undefined function symbol and its GOT relocation.
-: import ( nameoff -- )
-    sym# symsz * dynsym-off + >r
-    r@ w!!				\ st_name
-    $12 r@ 4 + c!!			\ st_info = (STB_GLOBAL<<4)|STT_FUNC
-    0 r@ 6 + h!!  0 r@ 8 + x!!  0 r@ 16 + x!!	\ shndx=UNDEF, value=0, size=0
-    r> drop
-    sym# 1- relasz * rela-off + >r
-    got-off sym# 1- 8 * + va  r@ x!!	\ r_offset = GOT slot VA
-    sym# 32 lshift 6 or  r@ 8 + x!!	\ r_info = (sym<<32)|R_X86_64_GLOB_DAT(6)
-    0 r> 16 + x!!			\ r_addend = 0
-    sym# 1+ to sym# ;
+\ Reset the pending source and input-buffer lengths.
+: fresh 0 to input-size 0 to first-size 0 to second-size ;
 
-\ --- one 16-byte dynamic tag ---
-\ Initialize the dyn# state.
-0 value dyn#
+\ Save the first input-buffer length.
+: finish-input input-size to first-size ;
 
-\ Append a dynamic-linker tag and value.
-: tag ( val dtag -- )
-    dyn# 16 * dynamic-off + >r
-    r@ x!!  r> 8 + x!!
-    dyn# 1+ to dyn# ;
+\ Prepare a single source buffer for the target kernel.
+: plain fresh source+ finish-input ;
 
-\ ====================================================================
-\ startup code (hand-assembled x86-64), emitted into img at text-off
-\ ====================================================================
-\ Initialize the cp state.
-text-off value cp
+\ Append the assembler source to the pending input.
+: assembler+ assembler$ source+ newline ;
 
-\ Emit the b instruction encoding.
-: b,   ( byte -- ) cp c!!  cp 1+ to cp ;
+\ Append the assembler, constants, and kernel sources.
+: kernel+ assembler+ constants$ source+ newline core$ source+ newline ;
 
-\ Emit the i32 instruction encoding.
-: i32, ( n -- ) dup $ff and b,  8 rshift dup $ff and b,  8 rshift dup $ff and b,  8 rshift $ff and b, ;
+\ Prepare input that first compiles the target assembler.
+: assembled fresh assembler+ source+ finish-input ;
 
-\ Emit the i64 instruction encoding.
-: i64, ( n -- ) dup i32,  32 rshift i32, ;
+\ Prepare input that first compiles the complete target kernel.
+: rebuilt fresh kernel+ source+ finish-input ;
 
-\ Mov r11,slot ; mov r11,[r11] ; call r11
-: @slot, ( slotVA -- ) \ mov r11,slot ; mov r11,[r11] ; call r11
-    $49 b, $BB b, i64,  $4D b, $8B b, $1B b,  $41 b, $FF b, $D3 b, ;
-\ _start : glibc crt0 -> __libc_start_main(main, argc, argv, 0,0,rtld_fini,stack_end)
-$48 b, $31 b, $ED b,			\ xor rbp,rbp
-$49 b, $89 b, $D1 b,			\ mov r9,rdx          (rtld_fini)
-$5E b,					\ pop rsi             (argc)
-$48 b, $89 b, $E2 b,			\ mov rdx,rsp         (argv)
-$48 b, $83 b, $E4 b, $F0 b,		\ and rsp,-16
-$50 b,					\ push rax            (padding)
-$54 b,					\ push rsp            (stack_end)
-$45 b, $31 b, $C0 b,			\ xor r8,r8           (fini)
-$48 b, $31 b, $C9 b,			\ xor rcx,rcx         (init)
-$48 b, $BF b, main-off va i64,		\ mov rdi, main
-lsm-slot @slot,				\ call __libc_start_main
-$F4 b,					\ hlt (unreachable)
-\ main : return firth_add(2,3) after dlopen/dlsym of libtest.so
-main-off to cp
-$48 b, $83 b, $EC b, $08 b,		\ sub rsp,8  (16-align)
-$48 b, $BF b, strs-off va i64,		\ mov rdi, "libtest.so"
-$BE b, 2 i32,				\ mov esi, RTLD_NOW
-dlopen-slot @slot,			\ call dlopen
-$48 b, $89 b, $C3 b,			\ mov rbx,rax  (handle)
-$48 b, $89 b, $DF b,			\ mov rdi,rbx
-$48 b, $BE b, strs-off 11 + va i64,	\ mov rsi, "firth_add"
-dlsym-slot @slot,			\ call dlsym
-$BF b, 2 i32,				\ mov edi,2
-$BE b, 3 i32,				\ mov esi,3
-$FF b, $D0 b,				\ call rax     (firth_add)
-$48 b, $83 b, $C4 b, $08 b,		\ add rsp,8
-$C3 b,					\ ret -> __libc_start_main exits with eax
+\ Append the oracle exit word to pending target input.
+: target-done s"  test-done" source+ finish-input ;
 
-\ End of code = total file size
-cp constant filesize			\ end of code = total file size
-\ ====================================================================
-\ ELF header
-\ ====================================================================
-$7f 0 c!!  69 1 c!!  76 2 c!!  70 3 c!!	\ 0x7f 'E' 'L' 'F'
-2 4 c!!  1 5 c!!  1 6 c!!  0 7 c!!	\ ELFCLASS64, LE, version 1, SysV ABI
-2 16 h!!				\ e_type   = ET_EXEC
-62 18 h!!				\ e_machine= x86-64
-1 20 w!!				\ e_version
-text-off va 24 x!!			\ e_entry
-64 32 x!!				\ e_phoff
-0 40 x!!				\ e_shoff
-0 48 w!!				\ e_flags
-64 52 h!!				\ e_ehsize
-56 54 h!!				\ e_phentsize
-3 56 h!!				\ e_phnum
-0 58 h!!  0 60 h!!  0 62 h!!		\ e_shentsize, e_shnum, e_shstrndx
+\ Save the second input-buffer length.
+: next-buffer input-size first-size - to second-size ;
 
-\ program headers (type flags offset vaddr filesz align idx)
-: phdr ( type flags offset vaddr filesz align idx -- )
-    56 * 64 + >r
-    r@ 48 + x!!
-    dup r@ 40 + x!!  r@ 32 + x!!		\ filesz -> memsz & filesz
-    dup r@ 24 + x!!  r@ 16 + x!!		\ vaddr  -> paddr  & vaddr
-    r@ 8 + x!!  r@ 4 + w!!  r> w!! ;
-1 7 0 base          filesize            $1000 0 phdr	\ LOAD  RWX  whole file
-3 4 interp-off  interp-off va  28       1     1 phdr	\ INTERP
-2 6 dynamic-off dynamic-off va 160      8     2 phdr	\ DYNAMIC (10 tags x 16)
-\ .interp
-s" /lib64/ld-linux-x86-64.so.2" interp-off str!!
-\ .hash (nbucket=1, nchain=6 -- enough for UNDEF imports)
-1 hash-off w!!  6 hash-off 4 + w!!
-\ .dynsym + .rela.dyn (loader-table order)
-n-lsm import  n-dlopen import  n-dlsym import  n-dlclose import  n-dlerror import
-\ .dynamic
-n-libc 1 tag			\ DT_NEEDED libc.so.6
-hash-off va 4 tag		\ DT_HASH
-dynstr-off va 5 tag		\ DT_STRTAB
-dynsym-off va 6 tag		\ DT_SYMTAB
-dynstr-len 10 tag		\ DT_STRSZ
-24 11 tag			\ DT_SYMENT
-rela-off va 7 tag		\ DT_RELA
-120 8 tag			\ DT_RELASZ (5*24)
-24 9 tag			\ DT_RELAENT
-0 0 tag				\ DT_NULL
-\ strings
-s" libtest.so" strs-off str!!
-s" firth_add"  strs-off 11 + str!!
+\ Store a cell in the host copy of the target runtime header.
+: header! ( n off -- ) 'HEADER + ! ;
 
-\ ====================================================================
-\ write the file
-\ ====================================================================
-\ Initialize the elf-fd state.
-elf-output w/o bin create-file throw value elf-fd
-img filesize elf-fd write-file throw
-elf-fd close-file throw
-." wrote firth-elf, " filesize . ." bytes" cr
-bye
+\ Append a dictionary name to saved sources and return its offset.
+: append-name ( a u -- off )
+    source-size >r dup >r source-image source-size + swap move
+    r> source-size + to source-size r> ;
 
+\ Serialize the seed target dictionary and its pooled names.
+: build-dictionary
+    input-size to source-size
+    dictionary-image 24 erase 24 to dictionary-size
+    #fw 0 do
+        i cells fw-xt + @ i cells fw-imm + @ if negate then
+        dictionary-image dictionary-size + !
+        i cells fw-len + @ dictionary-image dictionary-size + 8 + !
+        i cells fw-name + @ i cells fw-len + @ append-name
+        dictionary-image dictionary-size + 16 + !
+        dictionary-size 24 + to dictionary-size
+    loop ;
+
+\ Initialize the first-reader state.
+0 value first-reader
+
+\ Initialize the final-reader state.
+0 value final-reader
+
+\ Initialize the build-source-size state.
+0 value build-source-size
+
+\ Initialize the warmup-size state.
+0 value warmup-size
+
+\ Restore the kernel and install the oracle input and exit hooks.
+: prepare-image
+    kernel-template 'image kernel-size move kernel-size to 'c
+    header-template 'HEADER |PAGE| move
+    build-dictionary
+    'c to first-reader
+    \ First read installs a terminal reader, then delegates to the kernel reader.
+    build-source-size if
+        rdx source-va build-source-size + #mov, 'TIB [r13] rdx mov,
+        rax warmup-size #mov, #TIB [r13] rax mov,
+        rcx rcx xor, >IN [r13] rcx mov, #IN [r13] rcx mov, IN> [r13] rcx mov,
+        ret,
+    else
+        rdx 0 #mov, >ACCEPT [r13] rdx mov, accept-xt 'c 5 + - #jmp,
+    then
+    'c to final-reader
+    build-source-size 0= if final-reader code-origin first-reader + 2 + ! then
+    rax -8 [rbp] mov, rdi rax mov, rax 60 #mov, syscall,
+    code-va 'c + 64 header!
+    |CODE| pages #CODE header! |DICT| pages #DICT header! |SOURCE| pages #SOURCE header!
+    dict-va dictionary-size + 112 header!
+    hdr-va 88 header! |PAGE| 2 * 96 header!
+    source-va 136 header!
+    \ CLI input must follow the seed's pooled dictionary names as well as source.
+    build-source-size if source-size else first-size then 144 header!
+    dict-va dictionary-size + 24 - 152 header!
+    |PAGE| 216 header! hdr-va |PAGE| + 224 header! 0 232 header!
+    quit-xt 240 header! first-reader 248 header! error-xt 288 header!
+    ds-va 304 header! rs-va |STACK| pages + 312 header!
+    first-size 384 header! second-size 392 header! final-reader 400 header!
+    build-source-size #BUILD-SOURCE header! ;
+
+\ Reserve storage for temp-name.
+create temp-name 256 allot
+
+\ Reserve storage for target-name.
+create target-name 512 allot
+
+\ Reserve storage for command.
+create command 1024 allot
+
+\ Initialize the target-length state.
+0 value target-length
+
+\ Initialize the command-length state.
+0 value command-length
+
+\ Initialize the output-file state.
+0 value output-file
+
+\ Initialize the file-offset state.
+0 value file-offset
+
+\ Append bytes to the shell-command buffer.
+: command+ ( a u -- ) dup >r command command-length + swap move r> command-length + to command-length ;
+
+\ Create a private temporary directory for generated executables.
+: setup-directory
+    s" /tmp/firth-seed-XXXXXX" temp-name zplace
+    temp-name mkdtemp 0= abort" cannot create test directory"
+    temp-name zcount target-name zplace
+    target-name zcount nip to target-length
+    s" /target" target-name target-length + zplace
+    target-name zcount nip to target-length ;
+
+\ Remove generated oracle files and the temporary directory.
+: cleanup
+    target-name c@ if target-name unlink drop then
+    temp-name c@ if temp-name rmdir drop then ;
+
+\ Round a byte count up to a complete page.
+: round-page |PAGE| 1- + |PAGE| / |PAGE| * ;
+
+\ Initialize the segment-flags state.
+0 value segment-flags
+
+\ Initialize the segment-va state.
+0 value segment-va
+
+\ Initialize the segment-length state.
+0 value segment-length
+
+\ Initialize the segment-memory state.
+0 value segment-memory
+
+\ Initialize the segment-index state.
+0 value segment-index
+
+\ Write one load-segment header for the seed executable.
+: segment-header ( flags va len memsz index -- )
+    to segment-index to segment-memory to segment-length to segment-va to segment-flags
+    1 segment-flags file-offset segment-va segment-length segment-memory |PAGE| segment-index phdr
+    segment-length round-page file-offset + to file-offset ;
+
+include elf-layout.f
+
+\ Create the seed executable's ELF header and program headers.
+: elf-header
+    prologue |PAGE| erase
+    $7f 0 c!! $45 1 c!! $4c 2 c!! $46 3 c!! 2 4 c!! 1 5 c!! 1 6 c!!
+    2 16 h!! 62 18 h!! 1 20 w!! code-va s" start" target-xt + 24 x!! 64 32 x!!
+    64 52 h!! 56 54 h!! #ELF-PHDRS 56 h!!
+    |PAGE| to file-offset
+    7 code-va 'c |CODE| pages 3 segment-header
+    6 dict-va dictionary-size |DICT| pages 4 segment-header
+    6 source-va source-size |SOURCE| pages 5 segment-header
+    6 ds-va 0 |STACK| pages 6 segment-header
+    6 rs-va 0 |STACK| pages 7 segment-header
+    7 hdr-va |PAGE| |DATA| pages 8 segment-header
+    prologue code-va hdr-va elf-dynamic ;
+
+\ Write bytes followed by zero padding to the next page.
+: write-padded ( a u -- )
+    dup >r output-file write-file throw
+    r@ round-page r> - zero-page swap output-file write-file throw ;
+
+\ Write the executable headers, code, dictionary, and sources.
+: write-image
+    prepare-image elf-header
+    target-name zcount w/o bin create-file throw to output-file
+    prologue |PAGE| output-file write-file throw
+    'image 'c write-padded
+    dictionary-image dictionary-size write-padded
+    source-image source-size write-padded
+    'HEADER |PAGE| write-padded
+    output-file close-file throw
+    target-name 448 chmod 0<> abort" cannot make image executable" ;
+
+\ Run the generated executable and return its process status.
+: run-image ( -- status )
+    0 to command-length s" timeout 3 " command+
+    target-name target-length command+
+    command command-length >shell ;
+
+\ Canonical source package followed by the seed's one-time warmup input.
+: compiler-input
+    fresh constants$ source+ newline core$ source+ newline assembler+
+    arithmetic$ source+ newline syscalls$ source+ newline libdl$ source+ newline
+    elf-writer$ source+ newline image-builder$ source+ newline
+    cli$ source+ newline s" build-finish" source+ newline input-size to build-source-size
+    assembler+ syscalls$ source+ newline libdl$ source+ newline
+    elf-writer$ source+ newline image-builder$ source+ newline cli$ source+ newline
+    s" main" source+ newline input-size build-source-size - to warmup-size finish-input ;
+
+\ The generated process receives Firth source as its arguments.
+: command-char ( c -- ) pad c! pad 1 command+ ;
+
+\ Append Firth source that rebuilds into the requested output path.
+: rebuild-arguments ( output-z -- )
+    s"  's" command+ 34 command-char bl command-char zcount command+
+    34 command-char s"  rebuild'" command+ ;

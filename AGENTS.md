@@ -63,14 +63,15 @@ Apply this layout throughout every `.f` file, including host code and tests:
 ## Bootstrap and image boundaries
 
 - Keep the assembler unified in `asm.f` and host bootstrap machinery in
-  `bootstrap.f`, with shared seed/oracle support in `seed.f`. Do not resurrect
-  separate host and target assemblers to work around ordering problems.
+  `bootstrap.f`, with the merged bootstrap image and oracle library in `elf.f`.
+  Do not resurrect separate host and target assemblers to work around ordering
+  problems.
 - Put ANSI Forth / SwiftForth compatibility workarounds in `ansi.f`. Preserve
   access to the host's ANSI control words rather than changing Firth's semantics
   to accommodate the host interpreter.
 - The native compiler must compile the canonical sources and write its own ELF
   without a host interpreter, external assembler, or linker. Respect the source
-  dependency order documented in `FIRTH.md` and packaged by `seed.f`.
+  dependency order documented in `FIRTH.md` and packaged by `elf.f`.
 - New-image code and dictionary entries must refer to the new image, not code
   inside the running compiler. Fix missing dependencies and compilation order;
   do not mask them with an instruction decoder or post-build relocation repair.
@@ -82,7 +83,14 @@ Apply this layout throughout every `.f` file, including host code and tests:
   fresh `sf build.f` to incorporate those edits into the executable's sources.
 - `fmath.f` and `ffi.f` are optional, unverified extensions outside the normal
   image. Do not describe them as working runtime features without integration
-  and oracle coverage. `elf.f` is a separate dynamic ELF proof program.
+  and oracle coverage. `libdl.f` supplies the tested integer/pointer calls
+  and loader primitives; `elf-layout.f` shares ELF loader metadata construction
+  between the host and native writers.
+- Preserve libc initialization before entering the normal Firth runtime. Loader
+  imports must be resolved anew in each process; never serialize resolved C
+  addresses or library handles into compiler images. Keep the shared metadata
+  writer common to host and native builds, and exercise library calls before
+  rebuilding in A -> B -> C and moved-image tests.
 
 ## Tools, tests, and CLI
 
@@ -102,7 +110,7 @@ Apply this layout throughout every `.f` file, including host code and tests:
   and rebuild to the same compiler image.
 - Keep generated test executables, libraries, inputs, and logs in private
   temporary directories. Tests must not overwrite repository artifacts. The
-  dynamic ELF test may use `cc` to build its shared-library fixture.
+  library integration test may use `cc` to build its shared-library fixture.
 - The CLI runs words directly from arguments, then accepts stdin. Keep commands
   such as `words`, `selftest`, `run`, `rebuild`, and `bye` ordinary Firth words.
   Do not add dash flags or a separate command parser.

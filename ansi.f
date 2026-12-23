@@ -15,9 +15,6 @@
 \ Select the normal build destination.
 : bootstrap-output s" firth" ;
 
-\ Select the dynamic ELF proof destination.
-: elf-output s" firth-elf" ;
-
 \ Use : as the host implementation of host:.
 synonym host: :
 

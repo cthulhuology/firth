@@ -5,6 +5,8 @@ native machine code with its own assembler and saves a standalone ELF64
 executable containing the compiler, dictionary, and compiler sources.
 SwiftForth64 provides the initial bootstrap and the test oracle. The running
 `firth` executable evaluates source and rebuilds itself using Linux syscalls.
+Its ELF loader initializes libc before entering Firth, enabling calls into
+shared system libraries.
 
 This document describes the current implementation. The `.f` sources define
 its behavior; unfinished extensions are identified separately below.
@@ -81,12 +83,47 @@ inserts a return nor infers that a definition has finished. Unknown words,
 oversized input, and failed I/O report an error and exit nonzero. CLI failures
 exit `1`; compiler-build failures use separate nonzero statuses.
 
+### Calling system libraries
+
+The normal executable initializes libc and supplies these ordinary words:
+
+| Word | Stack effect | Behavior |
+| --- | --- | --- |
+| `open-library` | `a n -- handle` | Open a counted path with `RTLD_NOW`; zero indicates failure. |
+| `find-symbol` | `handle a n -- address` | Resolve a counted name; handle zero selects `RTLD_DEFAULT`. |
+| `dlopen` | `path-z flags -- handle` | Raw loader call with a NUL-terminated path and caller-selected flags. |
+| `dlsym` | `handle name-z -- address` | Raw lookup with a NUL-terminated name. |
+| `dlclose` | `handle -- status` | Release a library reference; zero indicates success. |
+| `dlerror` | `-- message-z` | Return and clear the loader error; zero means no pending error. |
+| `c6` | `a1 a2 a3 a4 a5 a6 address -- result` | Call a System V function with six integer/pointer argument cells. |
+
+For example, call libc's `getpid` directly from the CLI:
+
+```sh
+./firth '0 0 0 0 0 0 s" libc.so.6" open-library s" getpid" find-symbol c6 . cr bye'
+```
+
+Push arguments in C order and pad unused argument positions with zeros. `c6`
+uses `rdi`, `rsi`, `rdx`, `rcx`, `r8`, and `r9`, aligns the native stack to 16
+bytes before calling C, restores it afterward, and leaves the result in `rax`.
+An external function address is a process address, not a Firth execution token;
+call it with `c6`, not `execute`. Handles and resolved addresses are process-local.
+
+On failure, `dlerror dup if zcount type cr else drop then` prints the loader's
+diagnostic. Clear any previous error before a lookup when using `dlerror` to
+distinguish a missing symbol from a symbol whose address is zero. Counted-name
+helpers use the bounded, reusable `>path` buffer; raw calls allow separately
+managed NUL-terminated strings. Keep a library open while using its symbols.
+
+Floating-point arguments/results, aggregates, callbacks, and arguments beyond
+the six register slots require further FFI work. They are not provided by `c6`.
+
 ## Sources and build stages
 
 | File | Role |
 | --- | --- |
 | `build.f` | Normal SwiftForth build entry point; produce the self-built `firth`. |
-| `seed.f` | Shared host library for seed generation, source packaging, ELF serialization, and oracle fixtures. |
+| `elf.f` | Merged host library for seed generation, source packaging, dynamically linked ELF serialization, and oracle fixtures. |
 | `bootstrap.f` | Host dictionary, cursor adapters, and initial kernel/ALU assembly. Standalone execution builds an arithmetic startup smoke. |
 | `ansi.f` | SwiftForth compatibility shim and saved ANSI control words. |
 | `const.f` | System-field offsets and segment capacities, shared by host and target. |
@@ -96,7 +133,8 @@ exit `1`; compiler-build failures use separate nonzero statuses.
 | `syscall.f` | Native `sys6` and Linux syscall wrappers. |
 | `image.f` | Firth-native compiler rebuild and ELF writer. |
 | `cli.f` | Argument/stdin/file input, output words, diagnostics, and the normal `main`. |
-| `elf.f` | Separate dynamically linked ELF/libdl proof program, exercised by the oracle. |
+| `elf-layout.f` | Shared host/native ELF interpreter, imports, relocations, and dynamic-table writer. |
+| `libdl.f` | Native System V integer/pointer C calls and dlopen/dlsym/dlclose/dlerror primitives. |
 | `fmath.f` | Optional x87 floating-point sources; excluded from the normal compiler image. |
 | `ffi.f` | Optional System V AMD64 FFI sources; excluded from the normal compiler image. |
 | `tests/image.f` | Full SwiftForth oracle. |
@@ -105,7 +143,7 @@ exit `1`; compiler-build failures use separate nonzero statuses.
 
 The normal build has two stages:
 
-1. SwiftForth loads `seed.f` and `bootstrap.f`. The host uses `asm.f` to assemble
+1. SwiftForth loads `elf.f` and `bootstrap.f`. The host uses `asm.f` to assemble
    the kernel and ALU emitters, supplies callable target constants, and writes
    temporary seed A. A contains the compiler source package and warmup input
    that supplies the assembler, syscalls, image writer, and CLI.
@@ -116,7 +154,8 @@ The normal build has two stages:
 The canonical source order is:
 
 ```text
-const.f -> core.f -> asm.f -> alu.f -> syscall.f -> image.f -> cli.f
+const.f -> core.f -> asm.f -> alu.f -> syscall.f -> libdl.f
+        -> elf-layout.f -> image.f -> cli.f
 ```
 
 A trailing `build-finish` completes the image. The same packaging and seed
@@ -127,8 +166,8 @@ project's build or tests.
 `bootstrap-library` in `ansi.f` suppresses the standalone bootstrap smoke when
 loading it as a library. `bootstrap-output` selects the normal build or
 standalone bootstrap output path; its default is `firth`. To change it, define
-it after loading `ansi.f` and before including `build.f`. `elf-output` similarly
-selects the separate dynamic proof program's output, defaulting to `firth-elf`.
+it after loading `ansi.f` and before including `build.f`. `elf.f` is a library
+used by the build and oracle; the old standalone dynamic proof has been replaced.
 Running `bootstrap.f` directly writes the smoke image to its configured path,
 so use `build.f` to produce the complete compiler.
 
@@ -339,18 +378,26 @@ syscall, consumes the six cells, and leaves the result in `rax`. The `sys_read,`
 `sys_write,`, `sys_open,`, `sys_mmap,`, and other wrappers supply padding and
 syscall numbers. This is the Linux syscall ABI; C calls use a different ABI.
 
-`start` recovers the code base, captures Linux `argc` and `argv` before switching
-stacks, derives the header base, restores the emission/dictionary cursors, and
-calls the xt in `'MAIN`. The normal main installs the CLI reader and error hook
+`start` recovers the code base and passes Linux's arguments and loader finalizer
+to `__libc_start_main`. Libc initializes the process and calls `start-firth`,
+which records `argc`/`argv`, derives the loader-table pointer from the runtime
+header, switches stacks, restores the emission/dictionary cursors, and calls
+the xt in `'MAIN`. The standalone static bootstrap smoke uses the same Firth
+entry without libc when its import slot is zero.
+The normal main installs the CLI reader and error hook
 before entering `quit`/`refill`. The reader hook replaces the saved TOS duplicate
 with a byte count; `cli-accept` accounts for that convention so the full data
 stack survives input boundaries.
 
 ## ELF and memory layout
 
-The normal executable is little-endian x86-64 ELF64 `ET_EXEC`, with six
-`PT_LOAD` segments and no dynamic interpreter or section table. The ELF header
-and program headers occupy the first file page; code starts at file offset
+The normal executable is little-endian x86-64 ELF64 `ET_EXEC`, with ten program
+headers: seven `PT_LOAD` segments, `PT_PHDR`, `PT_INTERP`, and `PT_DYNAMIC`.
+It uses the glibc loader at `/lib64/ld-linux-x86-64.so.2`, imports
+`__libc_start_main`, `dlopen`, `dlsym`, `dlclose`, and `dlerror` from `libc.so.6`,
+and has no section table. The ELF header, program headers, interpreter path,
+undefined symbols, dynamic strings, hash, relocations, and dynamic table occupy
+the first file page; code starts at file offset
 4096. Used code, dictionary, and source bytes are each padded to a page, followed
 by one saved data-header page. Stacks and unused segment capacity are zero-fill
 memory reservations, not full copies in the file.
@@ -360,6 +407,7 @@ values, not addresses embedded in generated instruction operands.
 
 | Region | Preferred virtual address | Reserved capacity | Permissions |
 | --- | --- | --- | --- |
+| ELF and loader metadata | `0x00400000` | 4 KiB | Read/write |
 | Code | `0x00401000` | 10 MiB | Read/write/execute |
 | Dictionary | `0x00e01000` | 2 MiB | Read/write |
 | Source | `0x01001000` | 10 MiB | Read/write |
@@ -376,6 +424,15 @@ scratch, and allocations begin at offset 8192. There is no shadow-header page.
 Data and return stacks use `DS0` and `RS0`; the older `SP0` and `RP0` field names
 are separate reserved cells, not aliases.
 
+The loader fills five import cells at header offset `ELF-IMPORTS` (1024).
+The first is `__libc_start_main`; the remaining four are the `LIBDL` table.
+Saved import cells and the saved `LIBDL` pointer are zero. Startup computes
+`LIBDL` as `r13 + ELF-IMPORTS + 8`, and the loader resolves the import cells for
+each process. Native rebuilding creates fresh metadata and a clean data header,
+so resolved addresses and ASLR do not affect the saved image. Its temporary
+16 KiB output buffer separates the ELF page, data-header page, zero-padding
+page, and dictionary-entry workspace.
+
 `org,` emits RIP-relative address calculation using its offset within the
 **output** image. Startup therefore obtains the code base where ELF loaded it,
 even when `start` follows emitted constants. `[']` captures code references
@@ -391,7 +448,7 @@ Offsets below are bytes from `r13`. `const.f` is the authoritative list.
 
 | Offset | Field | Current meaning |
 | --- | --- | --- |
-| 0 | `LIBDL` | Reserved loader-table pointer; zero in the normal static image. |
+| 0 | `LIBDL` | Runtime pointer to the four resolved dl* slots; zero in saved images. |
 | 8, 16 | `ARGC`, `ARGV` | Process arguments captured at startup. |
 | 24, 32, 40, 48 | `#DS`, `SP0`, `#RS`, `RP0` | Reserved legacy stack fields. |
 | 56 | `#CODE` | Code capacity. |
@@ -421,6 +478,7 @@ Offsets below are bytes from `r13`. `const.f` is the authoritative list.
 | 632, 640 | `OUTPUT-HEADER`, `OUTPUT-FD` | Temporary ELF/header buffer and output descriptor. |
 | 648, 656 | `OUTPUT-OFFSET`, `OUTPUT-INDEX` | ELF segment file offset and program-header index. |
 | 664 | `BUILD-OUTPUT` | Runtime pointer to the rebuild destination path. |
+| 1024–1063 | `ELF-IMPORTS` | Five loader-resolved import cells; zero in saved images. |
 
 The saved header is constructed afresh. Process arguments, pending hooks,
 rebuild workspace, and other transient state are not copied from the parent.
@@ -448,9 +506,9 @@ application entry points remain unimplemented.
 Run the SwiftForth oracle from the repository root:
 
 ```sh
-sf tests/image.f    # full suite: currently 129 checks
-sf tests/elf.f      # static/dynamic ELF startup checks: 6 checks
-sf tests/abc.f      # self-compilation and CLI checks: 21 checks
+sf tests/image.f    # full suite: currently 130 checks
+sf tests/elf.f      # bootstrap/production ELF and library checks: 6 checks
+sf tests/abc.f      # self-compilation, library, and CLI checks: 22 checks
 ```
 
 The oracle's nested host builds use `/usr/local/bin/sf`. ELF tests also need
@@ -463,6 +521,10 @@ visibility, multiple returns, shared labels, fallthrough definitions, blank-line
 context selection, defining words, shared control flow and nested loops/cases,
 assembler encodings, recompilation of kernel/assembler/ALU, byte-identical
 serialization, the production build, and CLI input/output/error handling.
+Library checks cover six integer arguments, constructor and TLS initialization,
+stack alignment through nested Firth calls, caller-clobbered registers, libc's
+`getpid`, libm symbol lookup, `dlclose`, and loader failures. A, B, and moved B
+run these calls before rebuilding in the same process; C runs them independently.
 
 For A -> B -> C:
 
@@ -481,10 +543,10 @@ A normal production `firth` likewise rebuilds to an identical executable.
 
 ## Optional extensions and current limits
 
-The normal image includes the assembler's x87 and SSE emitters, but does not
-include the higher-level `fmath.f` or `ffi.f` packages. The dynamic ELF smoke
-proves libc startup and `dlopen`/`dlsym` by calling a tiny C fixture that returns
-5. It does not integrate a loader table into the self-compiling static image.
+The normal image includes the assembler's x87 and SSE emitters and the tested
+`libdl.f` integer/pointer call primitives. It does not include the higher-level
+`fmath.f` or `ffi.f` packages. Loader tests exercise the real A, B, C, and moved
+compiler images rather than a separate demonstration executable.
 
 `fmath.f` contains x87 stack operations, arithmetic, constants, single/double
 loads and stores, integer conversion, comparisons/classification, and rounding.
@@ -495,8 +557,10 @@ full package verification remain work to complete.
 `ffi.f` contains System V integer-call/loader helpers, signature parsing,
 INTEGER/SSE/MEMORY aggregate classification, register/stack assignment, and
 wrapper emission. The intended ABI uses `rcx` for C argument four, aligns `rsp`
-to 16 bytes, and handles float arguments/results through XMM registers. Loader
-integration and ABI tests are still required. Varargs, general struct-field
+to 16 bytes, and handles float arguments/results through XMM registers. The
+integer/pointer loader and call primitives now come from `libdl.f`; the
+higher-level signature and aggregate machinery still needs integration and ABI
+tests. Varargs, general struct-field
 layout syntax, odd-sized aggregate fragments, and narrow integer-return cleanup
 are incomplete or unverified. These sources are not a tested FFI available in
 the normal executable.

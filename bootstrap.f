@@ -170,6 +170,7 @@ ansi-assembler-controls
 \ ---- cross-compile the kernel ----
 include const.f
 include core.f
+include libdl.f
 
 \ ---- ELF bake machinery (defined BEFORE the :/; hijack; needs SwiftForth's :) ----
 \ Static ET_EXEC, one PT_LOAD per segment.  The code base maps at code-va and every
@@ -252,7 +253,7 @@ rs-va |STACK| pages +  RS0     'HEADER + !     \ rsp start (return stack top, gr
 boot-xt                'MAIN   'HEADER + !     \ xt to run on boot
 \ ---- ELF header ----
 $7f 0 c!!  $45 1 c!!  $4c 2 c!!  $46 3 c!!  2 4 c!!  1 5 c!!  1 6 c!!  0 7 c!!
-2 16 h!!  62 18 h!!  1 20 w!!  code-va 24 x!!  64 32 x!!  0 40 x!!  0 48 w!!
+2 16 h!!  62 18 h!!  1 20 w!!  code-va ' start + 24 x!!  64 32 x!!  0 40 x!!  0 48 w!!
 64 52 h!!  56 54 h!!  7 56 h!!  0 58 h!!  0 60 h!!  0 62 h!!
 \ ---- program headers (PT_LOAD=1 ; flags R=4 W=2 X=1 ; align=|PAGE|) ----
 1 4 0           elf-base   |PAGE|  |PAGE|          |PAGE| 0 phdr   \ ehdr+phdrs  R

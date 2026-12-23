@@ -1,8 +1,14 @@
 
 \ const.f
 \ offsets into data segment for system variables
-\ Locate the dynamic loader library handle.
+\ Locate the runtime pointer to the four resolved dlopen/dlsym/dlclose/dlerror slots.
 0   const LIBDL      \ libdl pointer
+
+\ Reserve five loader-written import cells, starting with __libc_start_main.
+1024 const ELF-IMPORTS
+
+\ Count the shared ELF writer's program headers, including loader metadata.
+10 const #ELF-PHDRS
 
 \ Command line argument count
 8   const ARGC       \ command line arugment count

@@ -1,7 +1,7 @@
 
 \ Run from the repository root: sf build.f
 \ SwiftForth writes seed A. A compiles the complete compiler and CLI into firth.
-include seed.f
+include elf.f
 
 \ Reserve storage for build-image.
 create build-image 512 allot

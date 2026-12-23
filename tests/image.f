@@ -6,7 +6,7 @@
 \ Initialize the abc-only state.
 [undefined] abc-only [if] 0 value abc-only [then]
 \ SwiftForth is the oracle. All generated executables live in a private /tmp dir.
-include seed.f
+include elf.f
 
 \ Additional target readers and diagnostics; these use the real kernel dispatch.
 def test-next
@@ -212,6 +212,54 @@ snapshot-kernel
 \ Read an unsigned little-endian 32-bit field.
 : u32@ ( a -- n ) dup u16@ swap 2 + u16@ 16 lshift or ;
 
+\ Track the file-backed dynamic table independently of the ELF writer.
+0 value dynamic-table
+
+\ Translate a mapped virtual address through the saved ELF's load segments.
+: elf-file ( va -- a )
+    elf-phnum 0 do
+        elf-buffer 64 + i 56 * + >r
+        r@ u32@ 1 = if
+            dup r@ 16 + @ >= over r@ 16 + @ r@ 32 + @ + < and if
+                r@ 16 + @ - r> 8 + @ + elf-buffer + unloop exit
+            then
+        then r> drop
+    loop drop -1 abort" ELF address is not file-backed" ;
+
+\ Find a required dynamic tag without relying on the writer's fixed offsets.
+: dynamic@ ( tag -- value )
+    10 0 do
+        dynamic-table i 16 * + dup @ 2 pick = if
+            cell+ @ nip unloop exit
+        then drop
+    loop drop -1 abort" missing ELF dynamic tag" ;
+
+\ Verify undefined symbols, relocation targets, strings, and clean saved imports.
+: loader-layout
+    1 dynamic@ 5 dynamic@ + elf-file 9 s" libc.so.6" compare
+    0<> abort" missing libc dependency"
+    10 dynamic@ 58 <> abort" wrong dynamic string-table length"
+    11 dynamic@ 24 <> abort" wrong dynamic symbol size"
+    8 dynamic@ 120 <> abort" wrong import relocation count"
+    9 dynamic@ 24 <> abort" wrong relocation size"
+    4 dynamic@ elf-file dup u32@ 1 <> abort" wrong hash bucket count"
+    4 + u32@ 6 <> abort" wrong hash symbol count"
+    6 dynamic@ elf-file 24 0 do dup i + c@ 0<> abort" nonzero null symbol" loop drop
+    5 0 do
+        6 dynamic@ elf-file i 1+ 24 * +
+        dup 4 + c@ $12 <> abort" import is not an undefined global function"
+        dup 6 + u16@ 0<> abort" import has a defined section"
+        dup 8 + @ 0<> abort" serialized symbol address"
+        dup 16 + @ 0<> abort" unexpected import size" drop
+        7 dynamic@ elf-file i 24 * +
+        dup 8 + @ i 1+ 32 lshift 6 or <> abort" wrong import relocation"
+        dup 16 + @ 0<> abort" unexpected import relocation addend"
+        @ dup 7 dynamic@ elf-file @ i 8 * + <> abort" discontiguous import slots"
+        elf-file @ 0<> abort" serialized resolved import address"
+    loop
+    7 dynamic@ elf-file @ ELF-IMPORTS - elf-file @
+    0<> abort" serialized process LIBDL pointer" ;
+
 \ Validate ELF headers, load segments, and executable layout.
 : elf-layout ( path-a path-u phnum dynamic? -- )
     to elf-dynamic to elf-phnum
@@ -229,7 +277,7 @@ snapshot-kernel
     elf-buffer 54 + u16@ 56 <> abort" wrong program-header size"
     elf-buffer 56 + u16@ elf-phnum <> abort" wrong program-header count"
     elf-phnum 56 * 64 + elf-length > abort" truncated program headers"
-    0 to entry-mapped 0 to has-interpreter 0 to has-dynamic
+    0 to entry-mapped 0 to has-interpreter 0 to has-dynamic 0 to dynamic-table
     elf-phnum 0 do
         elf-buffer 64 + i 56 * + to elf-ph
         elf-ph 32 + @ elf-ph 40 + @ > abort" file segment larger than memory segment"
@@ -245,11 +293,14 @@ snapshot-kernel
             then
         then
         elf-ph u32@ 3 = if -1 to has-interpreter then
-        elf-ph u32@ 2 = if -1 to has-dynamic then
+        elf-ph u32@ 2 = if
+            -1 to has-dynamic elf-buffer elf-ph 8 + @ + to dynamic-table
+        then
     loop
     entry-mapped 0= abort" entry is not in file-backed executable memory"
     has-interpreter elf-dynamic <> abort" unexpected interpreter segment"
     has-dynamic elf-dynamic <> abort" unexpected dynamic segment"
+    elf-dynamic if loader-layout then
     elf-buffer free throw ;
 
 \ Reserve storage for driver-name.
@@ -298,8 +349,8 @@ create log-name 512 allot
         log-name zcount slurp 2dup type drop free throw
         -1 throw
     then
-    smoke-name zcount production-build if 6 else 7 then 0 elf-layout
-    s" static ELF layout" to label-length to label-address report
+    smoke-name zcount production-build if 10 -1 else 7 0 then elf-layout
+    s" production or bootstrap ELF layout" to label-length to label-address report
     smoke-name 448 chmod 0<> abort" cannot make smoke image executable"
     0 to command-length s" timeout 3 " command+ smoke-name zcount command+
     production-build if s"  selftest bye" command+ then
@@ -320,42 +371,96 @@ create library-name 512 allot library-name 512 erase
 \ Reserve storage for fixture-name.
 create fixture-name 512 allot fixture-name 512 erase
 
-\ Build a shared library and verify the dynamic ELF calls it.
-: dynamic-smoke
-    s" /driver.f" driver-name private-path
-    s" /dynamic" smoke-name private-path
-    s" /build.log" log-name private-path
+\ Reserve a separate stdin file for rebuilding after loader calls have executed.
+create loader-input-name 512 allot loader-input-name 512 erase
+
+\ Build a library that checks arguments, constructors, TLS, and stack alignment.
+: loader-library
     s" /libtest.so" library-name private-path
     s" /fixture.c" fixture-name private-path
     fixture-name zcount w/o create-file throw to driver-file
-    s" int firth_add(int a, int b) { return a + b; }" driver-line
+    s" static long ready; static __thread long tls = 37;" driver-line
+    s" __attribute__((constructor)) static void init(void) { ready = 42; }" driver-line
+    s" long firth_add(long a, long b) { return a + b; }" driver-line
+    s" long firth_six(long a,long b,long c,long d,long e,long f) { return a+2*b+3*c+4*d+5*e+6*f; }" driver-line
+    s" long firth_ready(void) { return ready + tls; }" driver-line
+    s" __attribute__((naked)) long firth_align(void) { __asm__(" driver-file write-file throw
+    34 pad c! pad 1 driver-file write-file throw
+    s" mov %rsp,%rax; and $15,%rax; ret" driver-file write-file throw
+    pad 1 driver-file write-file throw s" ); }" driver-line
+    s" long firth_clobber(void) { __asm__ volatile(" driver-file write-file throw
+    pad 1 driver-file write-file throw s" xor %%r11,%%r11" driver-file write-file throw
+    pad 1 driver-file write-file throw s" :::" driver-file write-file throw
+    pad 1 driver-file write-file throw s" r11" driver-file write-file throw
+    pad 1 driver-file write-file throw s" ); return 42; }" driver-line
     driver-file close-file throw
     0 to command-length s" cc -shared -fPIC -o " command+
-    library-name zcount command+ s"  " command+ fixture-name zcount command+
-    command command-length >shell 0<> abort" cannot build shared-library fixture"
+    library-name zcount command+ bl command-char fixture-name zcount command+
+    command command-length >shell 0<> abort" cannot build shared-library fixture" ;
+
+\ Write executable Firth assertions that run unchanged in A, B, C, and moved B.
+: loader-script
+    s" /loader.f" driver-name private-path
+    s" /loader-stdin" loader-input-name private-path
     driver-name zcount w/o create-file throw to driver-file
-    s" include ansi.f" driver-line
-    s" : elf-output s" driver-file write-file throw
-    34 pad c! pad 1 driver-file write-file throw
+    s" 11 22 s" driver-file write-file throw 34 pad c! pad 1 driver-file write-file throw
     bl pad c! pad 1 driver-file write-file throw
-    smoke-name zcount driver-file write-file throw
+    library-name zcount driver-file write-file throw
     34 pad c! pad 1 driver-file write-file throw
-    s"  ;" driver-line
-    s" include elf.f" driver-line
+    s"  open-library constant test-library" driver-line
+    s" test-library 0= 0= require" driver-line
+    s" 2 3 0 0 0 0 test-library s" driver-file write-file throw
+    34 pad c! pad 1 driver-file write-file throw s"  firth_add" driver-file write-file throw
+    pad 1 driver-file write-file throw s"  find-symbol c6 5 = require" driver-line
+    s\" 1 2 3 4 5 6 test-library s\" firth_six\" find-symbol c6 91 = require" driver-line
+    s\" 0 0 0 0 0 0 test-library s\" firth_ready\" find-symbol c6 79 = require" driver-line
+    s" " driver-line
+    s" \ Call through an extra Firth frame to exercise return-stack restoration." driver-line
+    s\" : nested 0 0 0 0 0 0 test-library s\" firth_align\" find-symbol c6 ;" driver-line
+    s" " driver-line
+    s" nested 8 = require" driver-line
+    s\" 0 0 0 0 0 0 test-library s\" firth_clobber\" find-symbol c6 42 = require" driver-line
+    s\" 0 0 0 0 0 0 0 s\" getpid\" find-symbol c6 sys_getpid, = require" driver-line
+    s" test-library dlclose 0= require 22 = require 11 = require" driver-line
+    s\" s\" /firth-no-such-library.so\" open-library 0= require" driver-line
+    s" dlerror 0= 0= require dlerror 0= require" driver-line
+    s\" 0 s\" firth_no_such_symbol\" find-symbol 0= require" driver-line
+    s" dlerror 0= 0= require dlerror 0= require" driver-line
+    s\" s\" libm.so.6\" open-library dup 0= 0= require" driver-line
+    s\" dup s\" cos\" find-symbol 0= 0= require dlclose 0= require" driver-line
+    driver-file close-file throw ;
+
+\ Begin a command that runs the loader assertions in a generated compiler.
+: loader-command ( executable-z -- )
+    0 to command-length s" timeout 5 " command+ zcount command+
+    s"  's" command+ 34 command-char bl command-char driver-name zcount command+
+    34 command-char s"  run'" command+ ;
+
+\ Exercise dynamic loading without rebuilding and require a successful exit.
+: loader-run ( executable-z -- )
+    loader-command s"  </dev/null" command+
+    command command-length >shell 0<> abort" production libdl assertions failed" ;
+
+\ Exercise dynamic loading, then rebuild in that same process through stdin.
+: loader-rebuild ( executable-z output-z -- status )
+    >r loader-command
+    loader-input-name zcount w/o create-file throw to driver-file
+    s" s" driver-file write-file throw 34 pad c! pad 1 driver-file write-file throw
+    bl pad c! pad 1 driver-file write-file throw r> zcount driver-file write-file throw
+    34 pad c! pad 1 driver-file write-file throw s"  rebuild" driver-line
     driver-file close-file throw
-    0 to command-length s" /usr/local/bin/sf " command+
-    driver-name zcount command+ s"  >" command+ log-name zcount command+
-    s"  2>&1" command+
-    command command-length >shell 0<> if
-        log-name zcount slurp 2dup type drop free throw -1 throw
-    then
-    smoke-name zcount 3 -1 elf-layout
-    s" dynamic ELF layout" to label-length to label-address report
-    smoke-name 448 chmod 0<> abort" cannot make dynamic ELF executable"
-    0 to command-length s" LD_LIBRARY_PATH=" command+ temp-name zcount command+
-    s"  timeout 3 " command+ smoke-name zcount command+
-    command command-length >shell 5 8 lshift <> abort" dlopen/dlsym call failed"
-    s" libc startup and dlopen/dlsym call returns 5" to label-length to label-address report ;
+    s"  <" command+ loader-input-name zcount command+
+    command command-length >shell ;
+
+\ Verify the real seed executable's loader metadata and external function calls.
+: dynamic-smoke
+    loader-library loader-script compiler-input write-image
+    target-name zcount 10 -1 elf-layout
+    s" shared production ELF loader layout" to label-length to label-address report
+    target-name loader-run
+    s" seed dlopen/dlsym/c6, constructors, TLS, alignment, dlclose, and errors"
+    to label-length to label-address report
+    0 to build-source-size ;
 
 \ Remove files created by the standalone ELF smoke checks.
 : elf-cleanup
@@ -363,7 +468,8 @@ create fixture-name 512 allot fixture-name 512 erase
     smoke-name c@ if smoke-name unlink drop then
     log-name c@ if log-name unlink drop then
     library-name c@ if library-name unlink drop then
-    fixture-name c@ if fixture-name unlink drop then ;
+    fixture-name c@ if fixture-name unlink drop then
+    loader-input-name c@ if loader-input-name unlink drop then ;
 
 \ Run the elf tests.
 : elf-tests host-tests dynamic-smoke ;
@@ -413,13 +519,19 @@ create header-addresses 'CODE , 'DATA , 'DICT , 'SOURCE , >LAST , 'SCRATCH , DS0
     image-b zcount slurp to moved-length to moved-buffer
     0 to moved-header
     load-shift moved-buffer 24 + +!
-    6 0 do
+    10 0 do
         moved-buffer 64 + i 56 * + to elf-ph
         elf-ph 16 + @ hdr-va = if
             moved-buffer elf-ph 8 + @ + to moved-header
         then
         load-shift elf-ph 16 + +! load-shift elf-ph 24 + +!
     loop
+    10 0 do
+        moved-buffer 1408 + i 16 * + dup @ 4 8 within if
+            cell+ load-shift swap +!
+        else drop then
+    loop
+    5 0 do load-shift moved-buffer 1280 + i 24 * + +! loop
     moved-header 0= abort" missing saved data header"
     8 0 do load-shift moved-header header-addresses i cells + @ + +! loop
     image-moved zcount w/o bin create-file throw to output-file
@@ -530,25 +642,27 @@ create cli-code 1024 allot
 : abc-tests
     s" /A" image-a private-path s" /B" image-b private-path s" /C" image-c private-path
     s" /moved-B" image-moved private-path s" /D" image-d private-path
-    compiler-input
+    loader-library loader-script compiler-input
     image-a zcount target-name zplace target-name zcount nip to target-length write-image
-    image-a zcount 6 0 elf-layout
-    image-a image-b image-command 0<> abort" A failed to build B"
+    image-a zcount 10 -1 elf-layout
+    image-a image-b loader-rebuild 0<> abort" A failed to build B"
     s" A compiles B" to label-length to label-address report
-    image-b zcount 6 0 elf-layout
-    image-b image-c image-command 0<> abort" B failed to build C"
+    image-b zcount 10 -1 elf-layout
+    image-b image-c loader-rebuild 0<> abort" B failed to build C"
     s" B compiles C" to label-length to label-address report
-    image-c zcount 6 0 elf-layout
+    image-c zcount 10 -1 elf-layout
     image-b image-c identical-images
     s" B and C are byte-identical" to label-length to label-address report
+    image-c loader-run
+    s" C loads libraries and calls external functions" to label-length to label-address report
     image-b no-argument image-command 0<> abort" B runtime check failed"
     image-c no-argument image-command 0<> abort" C runtime check failed"
     s" B and C execute arithmetic and control words" to label-length to label-address report
-    moved-image image-moved zcount 6 0 elf-layout
+    moved-image image-moved zcount 10 -1 elf-layout
     image-moved no-argument image-command 0<> abort" moved B runtime check failed"
     s" B executes at a different ELF load address" to label-length to label-address report
-    image-moved image-d image-command 0<> abort" moved B failed to rebuild"
-    image-d zcount 6 0 elf-layout image-c image-d identical-images
+    image-moved image-d loader-rebuild 0<> abort" moved B failed to rebuild"
+    image-d zcount 10 -1 elf-layout image-c image-d identical-images
     s" moved B produces the same compiler image" to label-length to label-address report
     cli-tests
     image-a unlink drop image-b unlink drop image-c unlink drop

@@ -1,13 +1,14 @@
 
 \ core.f
 \ include constants
-\ initialize all of the variables and call main
-def start
+\ Initialize Firth from libc's main(argc, argv), then call the selected word.
+def start-firth
     org,			\ rbx = code-segment base, even when start is not first
     r13 rbx mov,
     r13 |HDROFF| #add,	\ r13 = header = code base + |HDROFF| (position-independent)
-    rax 0 [rsp] mov, ARGC [r13] rax mov,
-    rcx 8 [rsp] lea, ARGV [r13] rcx mov,
+    ARGC [r13] rdi mov, ARGV [r13] rsi mov,
+    rcx ELF-IMPORTS 8 + [r13] lea, LIBDL [r13] rcx mov,
+    rax rdi mov,
     rsp RS0 [r13] mov,
     rbp DS0 [r13] mov,
     r12 'CODE [r13] mov,
@@ -122,6 +123,20 @@ def quit ( -- )
     352 [r13] rcx mov,
     360 [r13] rcx mov,
     offset refill #jmp,
+
+\ Enter through libc so TLS, constructors, and dynamic loading are initialized.
+\ A zero import slot permits the standalone static bootstrap smoke to enter.
+def start
+    org, r13 rbx mov, r13 |HDROFF| #add,
+    rdi 0 [rsp] mov, rsi 8 [rsp] lea,
+    r11 ELF-IMPORTS [r13] mov, r11 r11 test,
+    offset6 start-firth #jz,
+    r9 rdx mov, rdx rsi mov, rsi rdi mov,
+    rdi offset7 start-firth #lea,
+    rsp -16 #and, rax push, rsp push,
+    rcx rcx xor, r8 r8 xor, rbp rbp xor,
+    r11 call,
+    rdi 127 #mov, rax 60 #mov, syscall,
 
 \ publish the code cursor (r12 - rbx, an org-relative xt) into header field n,
 \ then drop n. Used as >ACCEPT :HEADER before def accept. Hooks stay pending

@@ -122,18 +122,19 @@ def build-error
 
 \ Construct fresh ELF and runtime headers for the new image.
 : prepare-headers
-    0 12288 3 34 -1 0 sys_mmap, dup 0 > require OUTPUT-HEADER !d
+    0 16384 3 34 -1 0 sys_mmap, dup 0 > require OUTPUT-HEADER !d
     $464c457f 0 oh32! $10102 4 oh32!
     2 16 oh16! 62 18 oh16! 1 20 oh32!
     code-va s" start" rebased-xt + 24 oh!
-    64 32 oh! 64 52 oh16! 56 54 oh16! 6 56 oh16!
-    4096 OUTPUT-OFFSET !d 0 OUTPUT-INDEX !d
+    64 32 oh! 64 52 oh16! 56 54 oh16! #ELF-PHDRS 56 oh16!
+    4096 OUTPUT-OFFSET !d 3 OUTPUT-INDEX !d
     7 code-va code-length |CODE| |PAGE| * program-header
     6 dict-va dictionary-length |DICT| |PAGE| * program-header
     6 source-va #BUILD-SOURCE @d |SOURCE| |PAGE| * program-header
     6 ds-va 0 |STACK| |PAGE| * program-header
     6 rs-va 0 |STACK| |PAGE| * program-header
     7 header-va 4096 |DATA| |PAGE| * program-header
+    oh code-va header-va elf-dynamic
     |CODE| |PAGE| * #CODE data!
     code-va code-length + 'CODE data!
     |DATA| |PAGE| * #DATA data! header-va 'DATA data!
@@ -153,13 +154,14 @@ def build-error
     s" build-error" rebased-xt >ERROR data! ;
 
 \ Serialize dictionary entries with new-image execution tokens.
+\ Keep the entry workspace separate from headers and the zero-padding page.
 : write-dictionary
     oh 8192 + 24 write-all
     BUILD-DICT @d
     begin dup dictionary-here < while
-        dup @ dup 0 < if build-offset + else build-offset - then oh 512 + !
-        dup 8 + @ oh 520 + ! dup 16 + @ oh 528 + !
-        oh 512 + 24 write-all 24 +
+        dup @ dup 0 < if build-offset + else build-offset - then oh 12288 + !
+        dup 8 + @ oh 12296 + ! dup 16 + @ oh 12304 + !
+        oh 12288 + 24 write-all 24 +
     repeat drop
     dictionary-length align-page dictionary-length - oh 8192 + swap write-all ;
 

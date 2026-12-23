@@ -147,6 +147,12 @@ create pathbuf |TIB| 1+ allot
     dup pathbuf + 0 swap c!
     0 do dup i + c@ pathbuf i + c! loop drop pathbuf ;
 
+\ Open a counted library path with RTLD_NOW; return zero on loader failure.
+: open-library ( a n -- handle ) >path 2 dlopen ;
+
+\ Resolve a counted symbol name; use dlerror to distinguish lookup failures.
+: find-symbol ( handle a n -- address ) >path dlsym ;
+
 \ Select a file as the next input stream.
 : run ( a n -- )
     >path 0 0 sys_open, dup 0 < if s" cannot open input file" cli-fail then
