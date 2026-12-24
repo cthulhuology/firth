@@ -149,9 +149,6 @@ def cli-enter
 \ Reserve storage for pathbuf.
 create pathbuf |TIB| 1+ allot
 
-\ Keep the rebuild destination separate from transient library-name conversions.
-create rebuild-path |TIB| 1+ allot
-
 \ Copy a byte string to a bounded NUL-terminated path buffer.
 : >path ( a n -- z )
     dup |TIB| > if s" path exceeds 256 bytes" cli-fail then
@@ -184,8 +181,6 @@ def copy-bytes ( source destination n -- )
     >path 0 0 sys_open, dup 0 >= if else s" cannot open extension source" cli-fail then
     stage-source
     STAGED-LENGTH @d 13 - STAGED-LENGTH !d
-    s" \ file: " stage-bytes pathbuf zcount stage-bytes
-    10 io-byte c! io-byte 1 stage-bytes
     begin
         dup STAGED-SOURCE @d STAGED-LENGTH @d +
         #SOURCE @d STAGED-LENGTH @d - 16 - dup 0 > require sys_read,
@@ -210,10 +205,27 @@ def copy-bytes ( source destination n -- )
     >path 0 0 sys_open, dup 0 < if s" cannot open input file" cli-fail then
     to input-fd 0 to argv-index 0 to input-eof 0 to prompt? ;
 
+\ Preserve an output path outside compiler data that a clean rebuild will initialize.
+: output-path ( a n -- )
+    >path zcount 1+ >r
+    0 4096 3 34 -1 0 sys_mmap, dup 0 > require dup BUILD-OUTPUT !d
+    r> copy-bytes ;
+
 \ Recompile embedded sources into the requested executable.
-: rebuild ( a n -- )
-    >path zcount 1+ rebuild-path swap copy-bytes
-    rebuild-path BUILD-OUTPUT !d rebuild-code ;
+: rebuild ( a n -- ) output-path rebuild-code ;
+
+\ Save live code, dictionary, retained source, and ordinary data without replaying input.
+: save-image ( a n -- )
+    output-path
+    permanent-end code-origin - #CODE @d <= require >DATA @d #DATA @d <= require
+    1 SNAPSHOT !d code-origin BUILD-CODE !d permanent-end BUILD-END !d
+    code-origin |CODE| |PAGE| * + 24 + BUILD-DICT !d
+    write-image oh 16384 sys_munmap, 0= require
+    BUILD-OUTPUT @d 4096 sys_munmap, 0= require
+    0 SNAPSHOT !d 0 BUILD-CODE !d 0 OUTPUT-HEADER !d 0 BUILD-OUTPUT !d ;
+
+\ Write a restartable executable and continue the current CLI session.
+: save ( a n -- ) save-image ;
 
 \ Run the native compiler self-check.
 : selftest self-check ;
@@ -230,6 +242,7 @@ Examples:
   firth 's" type 34 emit s"  firth.next" type 34 emit s"  rebuild'
 Use bye to exit. selftest checks the compiler.
 Use extend to stage a source file, then rebuild to save the extended compiler.
+Use save to preserve live definitions, source, and data without replaying commands.
 " type ;
 
 \ Evaluate CLI source and continue reading stdin.
@@ -238,3 +251,6 @@ Use extend to stage a source file, then rebuild to save the extended compiler.
     0 $5401 tty-settings sys_ioctl, 0= to prompt?
     ARGC @d 1 > if 1 to argv-index 1 argument to eval-input then
     cli-init cli-enter ;
+
+\ Compiler and CLI workspace is process-local; keep the registry node outside the range.
+8192 >dfa >DATA @d 8192 - volatile

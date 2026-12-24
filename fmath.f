@@ -3,6 +3,9 @@
 \ Build with extended.f; this module is never interpreted by the bootstrap.
 \ Values use x87 ST(0)-ST(7); memory and compiled constants use 64-bit doubles.
 \ Decimal conversion and formatting resolve libc procedures in each process.
+\ Mark the beginning of process-local floating conversion workspace.
+here 'DATA @d - constant fmath-data-start
+
 \ --- fp stack ---
 \ Duplicate the top floating-point value.
 : fdup   0 fld-st,  ; immediate			\ ( F: r -- r r )      fld st(0)
@@ -340,3 +343,6 @@ def fdepth
 
 \ Empty the x87 stack and restore the default floating environment.
 : fclear fninit, ; immediate
+
+\ Floating conversion caches and work buffers must be fresh in a saved process.
+fmath-data-start >dfa here over - volatile

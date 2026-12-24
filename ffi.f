@@ -693,7 +693,8 @@ variable resolve-name-length
     IN> @d 'TIB @d + source-origin - function-offset !
     #IN @d function-length !
     falign here dup 'DATA @d - function-cache !
-    dup 0 swap ! cell+ 0 swap ! 16 allot ;
+    dup 0 swap ! cell+ 0 swap ! 16 allot
+    function-cache @ >dfa 16 volatile ;
 
 \ Emit a lazy-binding wrapper while keeping x87 values across every C call.
 : ext-inline

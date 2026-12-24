@@ -203,3 +203,9 @@
 
 \ Track the staged source package's byte length, including build-finish.
 688 const STAGED-LENGTH
+
+\ Link data-relative ranges that must be zero in saved executables.
+696 const VOLATILE-DATA
+
+\ Select live snapshot serialization rather than a clean source rebuild.
+704 const SNAPSHOT

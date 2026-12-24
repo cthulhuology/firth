@@ -1,7 +1,7 @@
 
 \ Firth's native self-image builder. No host interpreter or external assembler
 \ participates after the seed starts. The canonical source package is resident
-\ at 'SOURCE, followed by no transient input in generated images.
+\ at 'SOURCE. Live snapshots also retain later input without replaying it.
 \ Return the live dictionary append cursor.
 def dictionary-here ( -- a )
     0 [rbp] rax mov, rbp 8 #add, rax r14 mov,
@@ -42,6 +42,31 @@ def build-error
 \ Return the persistent source base.
 : source-origin 'SOURCE @d ;
 
+\ Preserve a data-relative registry of process-local ranges excluded from images.
+: volatile ( address length -- )
+    dup 0 >= require over 'DATA @d >= require
+    2dup + 'DATA @d >DATA @d + <= require
+    here >r VOLATILE-DATA @d , swap 'DATA @d - , ,
+    r> 'DATA @d - VOLATILE-DATA !d ;
+
+\ Return the retained source span being serialized, including live definitions on save.
+: image-source-length SNAPSHOT @d if >SOURCE @d else #BUILD-SOURCE @d then ;
+
+\ Return the permanent code cursor without executing an unfinished scratch fragment.
+: permanent-end >SCRATCH @d dup 0= if drop code-origin 'c + then ;
+
+\ Track the data-page offset being copied to the output buffer.
+0 value data-page-offset
+
+\ Track the registry node currently sanitizing a copied data page.
+0 value data-reset-node
+
+\ Track the beginning of a volatile range's overlap with the copied page.
+0 value data-reset-start
+
+\ Track the end of a volatile range's overlap with the copied page.
+0 value data-reset-end
+
 \ Header entries must refer to definitions emitted in this build.
 : newest ( a n -- entry )
     FIND-LENGTH !d FIND-NAME !d
@@ -61,6 +86,18 @@ def build-error
 \ A separate zeroed page holds the output headers; live compiler state and
 \ process pointers never enter the serialized data header.
 : oh OUTPUT-HEADER @d ;
+
+\ Clear registered process-local ranges in an output copy, preserving the running process.
+: sanitize-data-page
+    VOLATILE-DATA @d to data-reset-node
+    begin data-reset-node while
+        data-reset-node >dfa dup 8 + @ dup data-page-offset max to data-reset-start
+        over 16 + @ + data-page-offset 4096 + min to data-reset-end
+        data-reset-end data-reset-start > if
+            oh 12288 + data-reset-start data-page-offset - +
+            data-reset-end data-reset-start - erase
+        then @ to data-reset-node
+    repeat ;
 
 \ Store a cell in the temporary ELF header.
 : oh! ( n off -- ) oh + ! ;
@@ -103,7 +140,7 @@ def build-error
     segment ;
 
 \ Return the preferred ELF code mapping address.
-: code-va $401000 ;
+: code-va SNAPSHOT @d if code-origin else $401000 then ;
 
 \ Calculate the preferred dictionary mapping address.
 : dict-va code-va |CODE| |PAGE| * + ;
@@ -130,10 +167,10 @@ def build-error
     4096 OUTPUT-OFFSET !d 3 OUTPUT-INDEX !d
     7 code-va code-length |CODE| |PAGE| * program-header
     6 dict-va dictionary-length |DICT| |PAGE| * program-header
-    6 source-va #BUILD-SOURCE @d |SOURCE| |PAGE| * program-header
+    6 source-va image-source-length |SOURCE| |PAGE| * program-header
     6 ds-va 0 |STACK| |PAGE| * program-header
     6 rs-va 0 |STACK| |PAGE| * program-header
-    7 header-va 4096 |DATA| |PAGE| * program-header
+    7 header-va >DATA @d |DATA| |PAGE| * program-header
     oh code-va header-va elf-dynamic
     |CODE| |PAGE| * #CODE data!
     code-va code-length + 'CODE data!
@@ -142,7 +179,8 @@ def build-error
     |DICT| |PAGE| * #DICT data! dict-va dictionary-length + 'DICT data!
     dictionary-length >DICT data! dict-va dictionary-length + 24 - >LAST data!
     |SOURCE| |PAGE| * #SOURCE data! source-va 'SOURCE data!
-    #BUILD-SOURCE @d dup >SOURCE data! #BUILD-SOURCE data!
+    image-source-length >SOURCE data! #BUILD-SOURCE @d #BUILD-SOURCE data!
+    VOLATILE-DATA @d VOLATILE-DATA data!
     |PAGE| #SCRATCH data! header-va |PAGE| + 'SCRATCH data!
     ds-va DS0 data! rs-va |STACK| |PAGE| * + RS0 data!
     s" main" rebased-xt 'MAIN data!
@@ -169,12 +207,26 @@ def build-error
 : open-output
     BUILD-OUTPUT @d 577 448 sys_open, dup 0 >= require OUTPUT-FD !d ;
 
+\ Write the fresh runtime header, empty scratch, and sanitized allocated data pages.
+: write-data
+    oh 4096 + 4096 write-all oh 8192 + 4096 write-all
+    8192 to data-page-offset
+    begin data-page-offset >DATA @d < while
+        oh 12288 + 4096 erase
+        >DATA @d data-page-offset - 4096 min
+        dup if 0 do
+            data-page-offset i + >dfa c@ oh 12288 + i + c!
+        loop else drop then
+        sanitize-data-page oh 12288 + 4096 write-all
+        data-page-offset 4096 + to data-page-offset
+    repeat ;
+
 \ Write the executable headers, code, dictionary, and sources.
 : write-image
     prepare-headers open-output
     oh 4096 write-all build-base code-length write-padded
-    write-dictionary source-origin #BUILD-SOURCE @d write-padded
-    oh 4096 + 4096 write-all
+    write-dictionary source-origin image-source-length write-padded
+    write-data
     output sys_close, 0= require ;
 
 \ Exercise recursive calls for the native compiler self-check.
@@ -205,7 +257,7 @@ def install-build-source
 : rebuild-code
     restore-image-dictionary install-build-source
     mark BUILD-CODE !d dictionary-here BUILD-DICT !d
-    8192 >DATA !d nop,
+    8192 >DATA !d 0 VOLATILE-DATA !d 0 SNAPSHOT !d nop,
     source-origin 'TIB !d #BUILD-SOURCE @d #TIB !d
     0 >IN !d 0 #IN !d 0 IN> !d
     ['] build-error >ERROR !d

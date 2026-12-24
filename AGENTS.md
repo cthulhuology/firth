@@ -72,7 +72,7 @@ Apply this layout throughout every `.f` file, including host code and tests:
 - The native compiler must compile the canonical sources and write its own ELF
   without a host interpreter, external assembler, or linker. Respect the source
   dependency order documented in `FIRTH.md` and packaged by `elf.f`.
-- New-image code and dictionary entries must refer to the new image, not code
+- Source-rebuilt code and dictionary entries must refer to the new image, not code
   inside the running compiler. Fix missing dependencies and compilation order;
   do not mask them with an instruction decoder or post-build relocation repair.
 - Calculate the runtime code origin from where the ELF actually loads. Keep
@@ -81,7 +81,12 @@ Apply this layout throughout every `.f` file, including host code and tests:
   verification.
 - A rebuild compiles embedded canonical source. Use `sf build.f` for edited base
   sources; use native `extend` and `rebuild` to incorporate extension files.
-- Keep `fmath.f` and `ffi.f` out of the SwiftForth bootstrap and cross-compile
+- `save` preserves live code, dictionary entries, retained source, and ordinary
+  data without replaying input. Preserve the separate clean `rebuild` contract.
+  Saved images restart the CLI with fresh stacks. Process-local data belongs in
+  registered `volatile` ranges; sanitize output copies without changing the
+  running process. Preserve the runtime mapping layout when saving live pointers.
+- Keep `fmath.f`, `ffi.f`, and `devel.f` out of the SwiftForth bootstrap and cross-compile
   stage. The native `firth-kernel` builds them from source via `extended.f`,
   producing the official `firth`. `extend` stages module text; `rebuild` compiles the
   complete package, embeds it, and writes the new executable. Do not substitute
@@ -107,7 +112,7 @@ Apply this layout throughout every `.f` file, including host code and tests:
 - For compiler, runtime, or `.f` layout changes, run `sf tests/image.f` before
   handing back the work. Add relevant regression cases to this oracle. Focused
   entry points are `sf tests/elf.f`, `sf tests/abc.f`, and
-  `sf tests/extended.f`; all are included in the full suite. Documentation-only
+  `sf tests/extended.f` and `sf tests/devel.f`; all are included in the full suite. Documentation-only
   changes do not require rebuilding.
 - Preserve A -> B -> C verification: SwiftForth creates A, A compiles B, and B
   compiles C. B and C must be byte-identical as complete files. Do not normalize
@@ -122,5 +127,13 @@ Apply this layout throughout every `.f` file, including host code and tests:
 - Unknown CLI words report a diagnostic, discard pending scratch code on that
   line, reset data/return/float stacks, and resume input. Do not exit the process
   for an unknown token or hide unfinished definitions during recovery.
+- Disassembly must read actual bytes and track `asm.f`'s encodings in Forth;
+  do not add LLVM or an external disassembler dependency. Keep range checks,
+  explicit `db` fallback, early returns, and shared-label display behavior.
+  Developer locations use one-based lines within the complete internal source
+  segment, independent of filenames and current `'TIB`. `locate` includes the
+  contiguous preceding comment block. SIGTRAP debugging must
+  preserve the interrupted stacks, scratch, parser, hooks, and floating state;
+  never serialize breakpoint patches or process-local signal contexts.
 - Preserve unrelated working-tree changes. Keep implementation documentation in
   `FIRTH.md` and agent rules here rather than adding stale handoff or plan files.

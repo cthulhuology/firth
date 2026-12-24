@@ -22,8 +22,8 @@ sf build.f
 ```
 
 `sf build.f` writes and checks `./firth-kernel`, the base compiler and CLI.
-The kernel compiles `fmath.f` and `ffi.f` through `extended.f` to produce
-`./firth`, the official executable with floating-point and C bindings. Both
+The kernel compiles `fmath.f`, `ffi.f`, and `devel.f` through `extended.f` to produce
+`./firth`, the official executable with floating-point, C bindings, and developer tools. Both
 executables use mode `0700`. The bootstrap uses a private temporary directory
 for the seed. Linux's `timeout` command is required by the build. The host uses
 SwiftForth's libc bindings for temporary directories and file permissions.
@@ -63,6 +63,8 @@ supplies a separate floating stack and signature-driven C bindings.
 | `run` | `a n --` | Select a file as the next input stream, then resume stdin at file EOF. |
 | `extend` | `a n --` | Append a file to staged canonical source for the next native rebuild. |
 | `rebuild` | `a n --` | Compile the embedded compiler sources to the named executable and exit. |
+| `save` | `a n --` | Save the live dictionary, code, retained source, and ordinary data; continue the session. |
+| `volatile` | `a n --` | Mark allocated data that must be zero in saved executables. |
 | `selftest` | `--` | Check runtime origin, literals, strings, recursion, arithmetic, and loops. |
 | `bye` | `--` | Exit zero. |
 
@@ -146,12 +148,16 @@ unimplemented. `c6` itself supplies only integer/pointer arguments.
 | `libdl.f` | Native System V integer/pointer C calls and dlopen/dlsym/dlclose/dlerror primitives. |
 | `fmath.f` | Native floating-point extension, compiled by the base image. |
 | `ffi.f` | Native signature-driven C FFI extension, compiled after fmath.f. |
+| `devel.f` | Native source inspection, byte disassembler, stack inspection, and SIGTRAP debugger. |
 | `extended.f` | Native build recipe producing the official `firth`; never loaded by SwiftForth. |
 | `tests/image.f` | Full SwiftForth oracle. |
 | `tests/elf.f` | ELF-only oracle entry point. |
 | `tests/abc.f` | Self-compilation and CLI oracle entry point. |
 | `tests/extended.f` | Native extension, floating-point, and FFI oracle entry point. |
 | `tests/extensions.f` | Shared SwiftForth extension oracle and generated C fixtures. |
+| `tests/devel.f` | Developer and extension oracle entry point. |
+| `tests/developer.f` | Shared assembler/decoder and breakpoint/trap integration checks. |
+| `tests/snapshot.f` | Live image, source-location, data persistence, and snapshot/rebuild checks. |
 The normal build has two stages:
 
 1. SwiftForth loads `elf.f` and `bootstrap.f`. The host uses `asm.f` to assemble
@@ -178,7 +184,7 @@ project's build or tests.
 
 `bootstrap-library` in `ansi.f` suppresses the standalone bootstrap smoke when
 loading it as a library. `bootstrap-output` selects the normal build or
-standalone bootstrap output path; its default is `firth`. To change it, define
+standalone bootstrap output path; its default is `firth-kernel`. To change it, define
 it after loading `ansi.f` and before including `build.f`. `elf.f` is a library
 used by the build and oracle; the old standalone dynamic proof has been replaced.
 Running `bootstrap.f` directly writes the smoke image to its configured path,
@@ -308,8 +314,14 @@ Dictionary entries occupy three 64-bit cells, or 24 bytes:
 
 The first entry is a zeroed sentinel. Lookup walks backward from `>LAST` in
 24-byte steps; the newest matching name wins. Zero is reserved for failed
-lookup. Names remain in source storage. `entry,` records their offset using the
-actual current `'TIB`, including when it begins partway through source.
+lookup. Names remain in source storage. `entry,` stores the source-relative
+offset `('TIB + IN>) - 'SOURCE`, where `IN>` is the token's offset within the
+current input buffer. Lookup compares the current token at `'TIB + IN>` with
+the stored name at `'SOURCE + entry[16]`, using the recorded length.
+`'TIB` may point anywhere within retained source; it need not equal `'SOURCE`.
+The stored name offset is relative to the source segment, not the code base or
+the ELF file. The CLI appends each input line to retained source and sets
+`'TIB` to that line's start.
 
 `constant`/`const` emit code that pushes a value. `value` emits a shadow data
 offset, getter, and setter; `to` emits a call to the setter. `create` emits code
@@ -412,7 +424,8 @@ and has no section table. The ELF header, program headers, interpreter path,
 undefined symbols, dynamic strings, hash, relocations, and dynamic table occupy
 the first file page; code starts at file offset
 4096. Used code, dictionary, and source bytes are each padded to a page, followed
-by one saved data-header page. Stacks and unused segment capacity are zero-fill
+by a fresh data-header page, empty scratch page, and sanitized allocated data.
+Stacks and unused segment capacity are zero-fill
 memory reservations, not full copies in the file.
 
 The preferred layout below uses 4096-byte pages. These are ELF/header mapping
@@ -444,7 +457,7 @@ Saved import cells and the saved `LIBDL` pointer are zero. Startup computes
 each process. Native rebuilding creates fresh metadata and a clean data header,
 so resolved addresses and ASLR do not affect the saved image. Its temporary
 16 KiB output buffer separates the ELF page, data-header page, zero-padding
-page, and dictionary-entry workspace.
+page, and a workspace reused for dictionary entries and sanitized data pages.
 
 `org,` emits RIP-relative address calculation using its offset within the
 **output** image. Startup therefore obtains the code base where ELF loaded it,
@@ -492,7 +505,10 @@ Offsets below are bytes from `r13`. `const.f` is the authoritative list.
 | 648, 656 | `OUTPUT-OFFSET`, `OUTPUT-INDEX` | ELF segment file offset and program-header index. |
 | 664 | `BUILD-OUTPUT` | Runtime pointer to the rebuild destination path. |
 | 672 | `IMAGE-DICT` | Immutable dictionary frontier before transient CLI definitions. |
-| 680, 688 | `STAGED-SOURCE`, `STAGED-LENGTH` | Optional temporary canonical-source staging buffer and byte length. || 1024–1063 | `ELF-IMPORTS` | Five loader-resolved import cells; zero in saved images. |
+| 680, 688 | `STAGED-SOURCE`, `STAGED-LENGTH` | Optional temporary canonical-source staging buffer and byte length. |
+| 696 | `VOLATILE-DATA` | Data-relative linked list of ranges cleared in saved output. |
+| 704 | `SNAPSHOT` | Temporary flag selecting live-image serialization. |
+| 1024–1063 | `ELF-IMPORTS` | Five loader-resolved import cells; zero in saved images. |
 
 The saved header is constructed afresh. Process arguments, pending hooks,
 rebuild workspace, and other transient state are not copied from the parent.
@@ -505,26 +521,76 @@ native `extend` path below to append extension sources to a base or extended ima
 
 The builder records fresh code/dictionary frontiers, reserves xt zero, resets
 data allocation to 8192, and directs evaluation to the source package. New
+positive data reservations are initialized afresh, so compiler storage does not
+inherit stale bytes from the parent image. The output path lives in a separate
+temporary mapping while compiler data is initialized. New
 entries become visible as compilation proceeds. At `build-finish`, it writes
 only the new code and dictionary, rebases signed dictionary xts, constructs
 fresh headers, and copies the canonical source prefix into the output.
 Compilation order resolves code references within the new build. The running
 parent's code is not copied or repaired into the child.
 
-The output contains the compiler's zero-initialized data storage. Rebuilds do
-not save arbitrary interactive definitions, initialized application data, open
-files, or process state. General application image saving and configurable
-application entry points remain unimplemented.
+The output retains source-initialized data and the registry of volatile ranges.
+Compiler workspace, floating conversion caches, FFI targets, and debugger state
+are cleared in output copies. Rebuilds compile the canonical package rather
+than preserving later interactive definitions; use `save` for live development.
+
+## Live image development
+
+Runtime definitions append their code and dictionary entries immediately, and
+their names and documentation remain in the internal source segment. `save`
+serializes that live state without compiling or replaying the input history:
+
+```sh
+./firth
+```
+
+```forth
+
+\ Return an answer retained in the next image.
+: answer
+    42 ;
+
+\ Keep mutable application state across image restarts.
+7 value counter
+
+s" firth.next" save
+```
+
+Run `./firth.next 'answer . counter . bye'` to print `42 7`. Saving returns to
+the current session. The saved executable starts at the normal CLI with empty
+data and floating stacks; it does not rerun old `run`, `save`, or other input
+commands. Constants, values, variables, allocated data, source comments, and
+dictionary shadowing survive. The saved source length is the complete retained
+segment; `#BUILD-SOURCE` still identifies the separate clean-rebuild package.
+Use `save` again to carry live definitions into subsequent generations.
+
+Snapshots preserve the running image's mapping layout, including when that
+image was loaded at a shifted origin. Pointers within the image therefore keep
+their meaning. This does not relocate arbitrary application pointers if someone
+later edits the ELF mapping addresses. Stacks, scratch contents, open files,
+foreign allocations, and an interrupted computation are not resumed.
+
+`volatile ( address length -- )` registers allocated data that must be zero in
+saved output. Register application-owned process handles or foreign addresses
+this way; external resources must be reopened by the new process. Firth marks
+its own compiler/CLI workspace, floating conversion buffers, per-wrapper FFI
+caches, and debugger state automatically. Saving clears copied output pages,
+preserving the running process's caches, handles, and active breakpoints.
+Breakpoint instructions are restored in the saved code. Continue or abort a
+stopped debugger before saving. Original `.f` files are unnecessary for saving,
+restarting, locating definitions, or continuing image development.
 
 ## Verification
 
 Run the SwiftForth oracle from the repository root:
 
 ```sh
-sf tests/image.f    # full suite: currently 332 checks
+sf tests/image.f    # full suite: currently 701 checks
 sf tests/elf.f      # bootstrap/production ELF and library checks: 6 checks
 sf tests/abc.f      # self-compilation, library, and CLI checks: 26 checks
-sf tests/extended.f # native floating/FFI image checks: 193 checks
+sf tests/extended.f # native extension, developer, and snapshot checks: 562 checks
+sf tests/devel.f    # same native extension/developer oracle: 562 checks
 ```
 
 The oracle's nested host builds use `/usr/local/bin/sf`. ELF tests also need
@@ -552,6 +618,16 @@ It checks SSE spill rollback, native stack alignment through nested wrappers,
 repeated cached calls, the 32-argument boundary, and rejection of argument 33.
 CLI checks also verify recovery after unknown words in arguments, stdin, files,
 and unfinished definitions, including stack resets and subsequent input.
+Developer checks compare real assembler emissions with decoded lengths and
+mnemonics, inspect embedded source, test bounded disassembly against a guard
+page, and exercise one-shot breakpoints, native stepping, stopped-stack
+inspection, continuation, cancellation, and debugger error recovery. These run
+again after a byte-identical rebuild and after moving the ELF mappings.
+Live-image tests independently count source-segment lines from the saved ELF,
+retain runtime definitions, values, floating data and image pointers, clear
+volatile ranges across page boundaries, reopen hot FFI bindings, and save an
+armed breakpoint without carrying its patch into the new process. Saved images
+can be saved again without replaying their command history.
 
 For A -> B -> C:
 
@@ -580,12 +656,12 @@ sf build.f
 ```
 
 Only the first command uses SwiftForth. `extended.f` asks the base executable to
-package `fmath.f`, then `ffi.f`, and rebuild to the official `./firth`. The files are
+package `fmath.f`, `ffi.f`, and `devel.f`, and rebuild to the official `./firth`. The files are
 compiled from source by native Firth; they are absent from seed A and base B.
 For another destination, run the words directly:
 
 ```sh
-./firth-kernel 's" fmath.f" extend s" ffi.f" extend s" custom-firth" rebuild'
+./firth-kernel 's" fmath.f" extend s" ffi.f" extend s" devel.f" extend s" custom-firth" rebuild'
 ./custom-firth 's" custom-firth.next" rebuild'
 cmp custom-firth custom-firth.next
 ```
@@ -679,6 +755,70 @@ Firth callbacks, and automatic variadic promotions are not implemented. Variadic
 calls must declare every argument with its actual promoted type. The compiler
 and lazy resolver are single-threaded.
 
+## Developer tools
+
+`devel.f` compiles inside native Firth and is included in the official `firth`.
+It uses the byte decoder from `~/forth/native/forth.f`, adapted to `asm.f`'s
+integer, SSE, and x87 encodings. It reads the actual executable bytes, including
+patches. There is no LLVM dependency or external disassembler process.
+
+| Word | Behavior |
+| --- | --- |
+| `locate name` | Print the internal source line, preceding comments, and definition through the next blank line. |
+| `where name` | List exact source-token references, excluding comments and string contents. |
+| `see name` | Disassemble a named body, starting a sixteen-instruction page. |
+| `dasm` `( address -- )` | Start a disassembly page inside compiled code. |
+| `dasm-range` `( address length -- )` | Start disassembly within an explicit byte range. |
+| `more` | Continue the current disassembly page within its saved bounds. |
+| `dump` `( address length -- )` | Print exact sixteen-byte hex/ASCII rows, including short final rows. |
+| `depth`, `.s` | Count or display live data-stack cells without consuming them. |
+| `break name`, `unbreak name` | Plant or remove a one-shot breakpoint at a named entry. |
+| `break-at`, `unbreak-at` `( address -- )` | Plant or remove a breakpoint at an explicit instruction address. |
+| `breaks`, `unbreak-all` | List or remove the sixteen available breakpoint slots. |
+| `trap` | Stop explicitly, retaining the interrupted machine context. |
+| `regs`, `trap.s` | Inspect principal registers or the interrupted data stack while stopped. |
+| `trap-registers` `( -- address )` | Address Linux's saved general-register array while stopped. |
+| `cont` | Restore the interrupted registers and floating state and continue. |
+| `step` | Execute one machine instruction and stop again using the processor trace flag. |
+| `abort-trap` | Abandon the interrupted computation and return to the main CLI. |
+| `traps-on`, `traps-off` | Install SIGTRAP handling or restore the previous disposition. |
+
+For example:
+
+```sh
+./firth 'locate dup'
+./firth 'see bye'
+printf 'regs\ntrap.s\nstep\ncont\n' | ./firth ': answer 1+ ; [ break answer 41 answer . cr bye'
+```
+
+Named inspection and breakpoint commands are immediate: they parse the next
+token and finish pending scratch work before inspection. Disassembly stops at
+the next distinct named address or an explicit range boundary, rather than the
+first return. Shared labels and early returns therefore remain visible. These
+are display boundaries, not a claim that each definition owns a separate body.
+Unsupported, truncated, or overlong encodings appear as individual `db` bytes.
+The decoder never reads past its supplied range. Memory dump ranges and explicit
+breakpoint instruction boundaries remain the programmer's responsibility.
+
+Locations are one-based physical line numbers from the start of `'SOURCE`,
+across the entire retained source segment. Filenames, module boundaries, and
+the current `'TIB` do not reset numbering. `locate` includes the contiguous
+backslash comment block immediately preceding the definition, while reporting
+the definition's own line. `where` uses the same line numbers and searches
+source spellings, including shadowed definitions; it is not a dynamic call graph.
+
+The SIGTRAP debugger uses separate data and return stacks and preserves the
+interrupted scratch fragment, parser state, dispatch hooks, signal mask, and
+kernel-saved floating state. A hit restores the original instruction before
+continuation. Other breakpoints are suspended during inspection and rearmed on
+`cont`. Definitions made in the stopped CLI are temporary and disappear on
+continuation; ordinary data-memory edits persist. Unknown debugger words reset
+the debugger's stacks while preserving the suspended computation. EOF or `bye`
+exits the process. Stepping is at machine-instruction granularity, including
+calls and returns. SIGSEGV, SIGILL, and arithmetic fault recovery are not
+installed. Breakpoint patches, signal contexts, and handler installation are
+never saved into rebuilt executables.
+
 ## Current limits
 
 The working implementation also has these bounds:
@@ -687,8 +827,8 @@ The working implementation also has these bounds:
   and scratch have the fixed capacities above.
 - The compiler provides selected Forth words, not full ANSI Forth conformance.
   Host compatibility workarounds belong in `ansi.f`.
-- The current CLI diagnoses language/input errors by exiting. Header rollback,
-  signal-based recovery, and protected committed-code snapshots are not
-  implemented. Guard gaps do not provide a recovery handler.
+- Unknown CLI words reset stacks and resume input; I/O failures still exit.
+  Header rollback, general fault recovery, and protected committed-code
+  snapshots are not implemented. Guard gaps do not provide a recovery handler.
 - Code and the data/scratch mapping are writable and executable. Page sealing
   and comprehensive stack/allocation bounds checking are not implemented.

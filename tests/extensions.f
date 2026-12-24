@@ -240,6 +240,7 @@ create extension-case 4096 allot
     s" : transient-probe 42 ;" driver-line s" " driver-line
     s\" s\" fmath.f\" extend" driver-line
     s\" s\" ffi.f\" extend" driver-line
+    s\" s\" devel.f\" extend" driver-line
     s" transient-probe 42 = require" driver-line
     if
         s" s" driver-file write-file throw 34 pad c! pad 1 driver-file write-file throw
@@ -346,6 +347,10 @@ create extension-case 4096 allot
     extension-case extension-case-length s" 11440 " s" maximum 32 arguments preserve register and stack order" extension-text-check
     s" baked-answer f." s" baked floating constant" 42.5e extension-float-check ;
 
+include tests/developer.f
+
+include tests/snapshot.f
+
 \ Build and verify the extended image entirely through an existing native compiler.
 : extended-tests
     s" /extension-base" extension-base private-path
@@ -376,14 +381,14 @@ create extension-case 4096 allot
     s" extended compiler rebuild is byte-identical" cli-pass
     -1 extension-recipe extension-base extension-bound loader-rebuild
     0<> abort" native compiler failed to bake lazy bindings"
-    extension-bound zcount image-b zplace extension-binding-tests
+    extension-bound zcount image-b zplace extension-binding-tests developer-tests snapshot-tests
     extension-bound extension-next image-command 0<> abort" bound rebuild failed"
     extension-bound extension-next identical-images
-    extension-next zcount image-b zplace extension-binding-tests
+    extension-next zcount image-b zplace extension-binding-tests developer-tests snapshot-tests
     s" bindings survive a fresh process and byte-identical rebuild" cli-pass
     s" /extended-moved" image-moved private-path
     moved-image image-moved zcount 10 -1 elf-layout
-    image-moved zcount image-b zplace extension-binding-tests
+    image-moved zcount image-b zplace extension-binding-tests developer-tests snapshot-tests
     image-moved extension-next image-command 0<> abort" moved extended rebuild failed"
     extension-bound extension-next identical-images
     s" extended bindings survive moved ELF mappings" cli-pass

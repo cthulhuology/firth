@@ -617,9 +617,16 @@ def here ( -- a )
     rax rcx add,			\ here = base + offset
     ret,
 
-\ allot ( n -- ) : advance here by n bytes (bump >DATA)
+\ Advance data allocation; a source rebuild initializes positive reservations afresh.
 def allot ( n -- )
-    >DATA [r13] rax add,		\ >DATA += n
+    r8 rax mov,
+    rax rax test, 5 #jg, patch
+    rcx BUILD-CODE [r13] mov, rcx rcx test, 5 #jnz, patch
+    rcx SNAPSHOT [r13] mov, rcx rcx test, 5 #jz, patch
+    rdi 'DATA [r13] mov, rcx >DATA [r13] mov, rdi rcx add,
+    rcx r8 mov, rax rax xor, cld, repe, stosb,
+    resolve resolve resolve
+    >DATA [r13] r8 add,
     rax -8 [rbp] mov, rbp -8 #add,	\ drop
     ret,
 
