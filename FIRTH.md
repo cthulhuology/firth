@@ -676,6 +676,18 @@ is embedded, so later rebuilds need neither the original files nor SwiftForth.
 Adding a file again appends another copy; start from the base compiler when
 replacing an extension's source. The package must fit the source reservation.
 
+`firth-raylib.f` packages the raylib runtime onto `./firth` and writes
+`./firth-raylib`. Example programs stay separate sources. `run` compiles one,
+and `example-end` runs its `example` word. Set `example-no-run` first when a
+session should compile examples without opening windows.
+
+```sh
+./firth 's" firth-raylib.f" run'
+./firth-raylib 's" raylib/examples/core/core_basic_window.f" run'
+./firth-raylib 's" firth-raylib.next" rebuild'
+cmp firth-raylib firth-raylib.next
+```
+
 ### Floating-point words
 
 `fmath.f` uses the eight x87 registers as an independent float stack. Memory and
