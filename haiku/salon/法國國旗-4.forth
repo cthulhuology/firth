@@ -1,0 +1,7 @@
+
+: y x t 2 / 10.2 3 / mod - 9 * 0.55 cos * cos 60 / y + 0.005 + ;
+
+x 0.33 > x 0.99 < y 0.025 > y 0.99 < and and and 
+
+x 0.33 > x 0.66 < y 0.025 > y 0.99 < and and and
+x 0.025 > x 0.66 < y 0.025 > y 0.99 < and and and
