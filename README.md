@@ -19,7 +19,7 @@ Or you can build by hand:
     ./firth
 ```
 
-This will build a minimal firth-kernel and a firth executable.
+`make` builds firth-kernel, firth, firth-raylib, firth-haiku, and firth-haiku-rdna. The commands above build firth-kernel and then firth.
 
 You can verify that the firth build is correct:
 

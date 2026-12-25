@@ -231,6 +231,7 @@ variable holdp
 0 value z-len
 
 \ Compile a NUL-terminated string address. The delimiter space is required.
+\ Reserve the bytes before writing them. A source rebuild zeroes allot.
 
 : z" ( "ccc<quote>" -- )
     >IN @d 1+ to z-off
@@ -240,9 +241,10 @@ variable holdp
             s" unterminated z-string" cli-fail
         then
         'TIB @d z-off + z-len + c@ [char] " = if
-            here dup 'TIB @d z-off + swap z-len move
-            dup z-len + 0 swap c!
             z-len 1+ allot
+            here z-len 1+ -
+            dup 'TIB @d z-off + swap z-len move
+            dup z-len + 0 swap c!
             lit-address,
             z-off z-len + 1+ >IN !d
             exit

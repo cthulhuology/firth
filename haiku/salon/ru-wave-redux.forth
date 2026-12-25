@@ -1,0 +1,2 @@
+: yy t 3 * 30 mod x 5 * + sin 10 / y sin + 1.5 * .2 - ;
+yy .7 > yy .3 < + yy .7 > yy .3 > 

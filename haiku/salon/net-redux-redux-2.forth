@@ -1,0 +1,9 @@
+: e .7 ;
+: x x .7 - ; : y y .7 - ;
+: x x 7 * cos ; : y y 7 * sin ;
+: lines >r .7 e * + r> * dup
+  floor - e < ;
+: net >r x r@ lines y r@ lines or
+  x y + r@ lines
+  x y - r> lines or ;
+t sin 3 * 4 + net

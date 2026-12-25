@@ -586,11 +586,11 @@ restarting, locating definitions, or continuing image development.
 Run the SwiftForth oracle from the repository root:
 
 ```sh
-sf tests/image.f    # full suite: currently 701 checks
+sf tests/image.f    # full suite: currently 710 checks
 sf tests/elf.f      # bootstrap/production ELF and library checks: 6 checks
 sf tests/abc.f      # self-compilation, library, and CLI checks: 26 checks
-sf tests/extended.f # native extension, developer, and snapshot checks: 562 checks
-sf tests/devel.f    # same native extension/developer oracle: 562 checks
+sf tests/extended.f # native extension, developer, and snapshot checks: 571 checks
+sf tests/devel.f    # same native extension/developer oracle: 571 checks
 ```
 
 The oracle's nested host builds use `/usr/local/bin/sf`. ELF tests also need
@@ -686,6 +686,33 @@ session should compile examples without opening windows.
 ./firth-raylib 's" raylib/examples/core/core_basic_window.f" run'
 ./firth-raylib 's" firth-raylib.next" rebuild'
 cmp firth-raylib firth-raylib.next
+```
+
+`firth-haiku.f` packages the salon compiler and raylib player onto
+`./firth-raylib` and writes `./firth-haiku`. Haiku programs stay separate
+sources. `haiku` shows one file, `salon` plays a directory, `samples` exports
+hidden-window PNGs, and `play` selects a file, a directory, or a URL.
+`haiku-frames` limits a showing; zero runs until quit. `dwell` is the
+slideshow interval.
+
+```sh
+./firth-raylib 's" firth-haiku.f" run'
+./firth-haiku 's" haiku/samples/minimal.forth" haiku'
+./firth-haiku 's" firth-haiku.next" rebuild'
+cmp firth-haiku firth-haiku.next
+```
+
+`firth-haiku-rdna.f` packages the native RDNA 3.5 compiler onto
+`./firth-raylib` and writes `./firth-haiku-rdna`. The same haiku sources
+compile to gfx1151 machine code instead of GLSL. `haiku` shows one file
+and `salon` plays a directory. SwiftForth words those sources expect live
+in `haiku-rdna/compat.f`.
+
+```sh
+./firth-raylib 's" firth-haiku-rdna.f" run'
+./firth-haiku-rdna 's" haiku/samples/minimal.forth" haiku'
+./firth-haiku-rdna 's" firth-haiku-rdna.next" rebuild'
+cmp firth-haiku-rdna firth-haiku-rdna.next
 ```
 
 ### Floating-point words
@@ -794,14 +821,19 @@ patches. There is no LLVM dependency or external disassembler process.
 | `step` | Execute one machine instruction and stop again using the processor trace flag. |
 | `abort-trap` | Abandon the interrupted computation and return to the main CLI. |
 | `traps-on`, `traps-off` | Install SIGTRAP handling or restore the previous disposition. |
+| `system` `( a -- i )` | Run a NUL-terminated command with libc `system` and leave its status. |
+| `$` | Immediate. Copy the rest of the line and pass it to `system`. |
 
 For example:
 
 ```sh
 ./firth 'locate dup'
 ./firth 'see bye'
+./firth '$ echo hello'
 printf 'regs\ntrap.s\nstep\ncont\n' | ./firth ': answer 1+ ; [ break answer 41 answer . cr bye'
 ```
+
+`$` is immediate, so quote it for the outer shell. It skips the spaces that separate it from the command, copies through the end of the line, and leaves the status from `system` on the stack. Tokens after `$` on that line are part of the command.
 
 Named inspection and breakpoint commands are immediate: they parse the next
 token and finish pending scratch work before inspection. Disassembly stops at

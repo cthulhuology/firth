@@ -201,4 +201,13 @@ create developer-expected 512 allot
     s\" unbreak-all 42 . bye\n" cli-input-name fixture
     s" def slots nop, nop, nop, nop, nop, nop, nop, nop, nop, nop, nop, nop, nop, nop, nop, nop, nop, ret, [ : fill 17 0 do ['] slots >code i + break-at loop ; [ fill" 0 cli-run
     s" 42 " cli-output-name contents= s\" breakpoint table is full\n" cli-error-name contents=
-    s" the seventeenth breakpoint fails without corrupting the table" cli-pass empty-stdin ;
+    s" the seventeenth breakpoint fails without corrupting the table" cli-pass
+    s\" $ echo firth-shell-marker\n" cli-input-name fixture s" " 0 cli-run
+    s\" firth-shell-marker\n" cli-output-name contents=
+    s" $ runs the rest of the line as a shell command" cli-pass
+    s\" 41\n$ true\n. . cr\n" cli-input-name fixture s" " 0 cli-run
+    s\" 0 41 \n" cli-output-name contents=
+    s" $ leaves the system status above the existing data stack" cli-pass
+    s" $ true not-a-word" 0 cli-run
+    s" " cli-error-name contents=
+    s" $ consumes the line so later tokens are shell text" cli-pass empty-stdin ;

@@ -1,0 +1,31 @@
+: x0 x 1.6 * .8 - ;
+: y0 y 1.6 * .45 - ;
+: d dup ;
+: c rot d >r ;
+: l
+c c c
+>r swap >r
+over *
+over d
+r> *
+swap r> * 4 +
+d * swap d * + over d * + 7 -
+swap 1 +
+min
++
+r> r> r>
+;
+
+0
+
+x0 d
+d * y0 d * + 4 + sqrt
+d d >r >r
+/
+y0 r> /
+-2 t sin + r> /
+
+l l l l l l l l l l l l l l l l l l
+
+drop drop drop
+5 / d d
