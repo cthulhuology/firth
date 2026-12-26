@@ -16,6 +16,13 @@ create renderer-line 256 allot
 \ Open recipe descriptor during generation of the private recipe.
 0 value renderer-input
 
+\ Hold a private filename while removing generated oracle artifacts.
+create renderer-trash 512 allot
+
+\ Remove one known oracle artifact without touching repository files.
+: renderer-discard ( suffix-a suffix-n -- )
+    renderer-trash private-path renderer-trash unlink drop ;
+
 \ Write a recipe with its existing module order and a private output filename.
 : renderer-recipe ( a u -- )
     r/o open-file throw to renderer-input
@@ -66,5 +73,8 @@ create renderer-line 256 allot
     s" /renderer-rebuilt" renderer-next private-path
     renderer-image renderer-next image-command 0<> abort" renderer self-rebuild failed"
     renderer-image renderer-next identical-images
-    s" Shady image rebuild is byte-identical" cli-pass ;
+    s" Shady image rebuild is byte-identical" cli-pass
+    s" /renderer-raylib" renderer-discard s" /renderer-rdna" renderer-discard
+    s" /renderer-haiku" renderer-discard s" /renderer-shady" renderer-discard
+    s" /renderer-rebuilt" renderer-discard s" /renderer-recipe.f" renderer-discard ;
 

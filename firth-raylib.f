@@ -1,3 +1,6 @@
+\ Shared host words used by the raylib sources.
+s" compat/core.f" extend
+
 \ Package the raylib runtime onto the extended compiler.
 s" raylib/compat.f" extend
 
@@ -26,3 +29,4 @@ s" raylib/common.f" extend
 
 \ Compile the package and write the raylib image.
 s" firth-raylib" rebuild
+

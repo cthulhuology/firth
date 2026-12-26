@@ -353,6 +353,8 @@ include tests/snapshot.f
 
 include tests/renderers.f
 
+include tests/libraries.f
+
 \ Build and verify the extended image entirely through an existing native compiler.
 : extended-tests
     s" /extension-base" extension-base private-path
@@ -414,6 +416,7 @@ include tests/renderers.f
     s" library libc libc.dll libc.so.6 function: firth_no_such_function ( -- n ) firth_no_such_function"
     1 s" diagnose a missing symbol on first wrapper call" extension-error-check
     renderer-tests
+    library-tests
     extension-base unlink drop extension-image unlink drop extension-bound unlink drop
     extension-next unlink drop image-moved unlink drop extension-bindings unlink drop
     cli-input-name unlink drop cli-output-name unlink drop cli-error-name unlink drop

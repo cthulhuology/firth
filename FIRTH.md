@@ -705,7 +705,8 @@ cmp firth-haiku firth-haiku.next
 `firth-rdna.f` packages the RDNA 3.5 backend onto `./firth-raylib` and
 writes `./firth-rdna`. That image has the gfx1151 assembler, the AMDHSA
 writer, and the HSA queue. SwiftForth words those sources expect live in
-`rdna/compat.f`. `RDNA.md` describes the runtime.
+`compat/core.f` and `compat/host.f`; `rdna/compat.f` contains only the DRM preload
+helper. `RDNA.md` describes the runtime.
 
 ```sh
 ./firth-raylib 's" firth-rdna.f" run'
@@ -742,6 +743,54 @@ documented in `SHADY.md`.
 ./firth-haiku-rdna 's" firth-shady.f" run'
 ./firth-shady 's" /usr/share/fonts/TTF/DejaVuSans.ttf" slug-check bye'
 ```
+
+### Native library packages
+
+`firth-host.f` stages `compat/core.f`, `compat/host.f`, and `compat/io.f` onto
+the official `firth`. This common image provides locals, counted loops, file
+helpers, exceptions, deferred words, C callbacks, mmap, and unsigned field/output
+helpers. It has no raylib, HSA, or GPU dependency. Raylib and RDNA reuse the same
+compatibility sources rather than carrying copies. Resolved loop references
+and saved locals-parser pointers are cleared after use, including builds from
+a moved image. Callback stacks and saved catch-frame pointers are process-local.
+An uncaught throw prints a diagnostic and exits with status 1.
+
+The four independent library recipes use this common parent:
+
+| Recipe/image | Native sources | Runtime library |
+| --- | --- | --- |
+| `firth-curl.f` / `firth-curl` | `curl/` | `libcurl.so.4` |
+| `firth-gguf.f` / `firth-gguf` | `gguf/` | Linux file/mmap syscalls |
+| `firth-sqlite.f` / `firth-sqlite` | `sqlite/` | `libsqlite3.so.0` |
+| `firth-fuse.f` / `firth-fuse` | `fuse/` | `libfuse3.so.3` |
+
+`make` builds these images; bindings resolve their libraries lazily. Their
+directory READMEs describe raw APIs and ordinary Firth commands. Curl includes
+the easy API, original option constants, checked counted-path downloads, and
+native dependency staging. SQLite uses one cell per 64-bit integer and the
+independent float stack for doubles. GGUF includes checked v3 parsing, separate
+contexts, split-file manifests, and a counted-path dump command. FUSE includes
+guarded API 31 callbacks, a configuration filesystem, and serial library/epoll
+foreground drivers.
+
+`firth-gguf-rdna.f` is optional and builds onto `firth-rdna`, adding file helpers,
+the same GGUF reader/manifest code, and `gguf/gguf-gpu.f`. It supports owned
+staging and retained mapped tensor views. It does not implement inference.
+
+`tests/libraries.f` builds each CPU package in the image oracle's private
+directory. Native tests exercise curl `file://` callbacks without networking,
+SQLite values and exec callbacks, 517 malformed GGUF files plus contexts and
+split manifests, and the FUSE layout/lifecycle/46-callback C header oracle.
+Each image must execute from shifted ELF addresses and rebuild byte for byte
+after library calls in that process. The suite needs installed curl, SQLite,
+and FUSE 3 libraries; the FUSE oracle also needs development headers,
+`pkg-config`, and `cc`. It performs no mounts or GPU dispatches. GPU handoff and
+mounted FUSE checks are separate optional integrations.
+
+Locals and callback dispatch use one Forth thread. The callback adapter supports
+six integer/pointer C arguments and one integer result, with guarded Forth
+handlers responsible for translating exceptions to the library's error return.
+Concurrent and reentrant callback policies are unsupported.
 
 ### Floating-point words
 

@@ -19,7 +19,11 @@ Or you can build by hand:
     ./firth
 ```
 
-`make` builds firth-kernel, firth, firth-raylib, firth-haiku, firth-rdna, firth-haiku-rdna, and firth-shady. The commands above build firth-kernel and then firth.
+`make` builds firth-kernel, firth, the graphics/RDNA images, and firth-host,
+firth-curl, firth-gguf, firth-sqlite, and firth-fuse. The commands above build
+firth-kernel and then firth. The native library ports have their own usage notes:
+[curl](curl/README.md), [GGUF](gguf/README.md), [SQLite](sqlite/README.md), and
+[FUSE](fuse/README.md). `make firth-gguf-rdna` adds the optional GPU tensor handoff.
 
 You can verify that the firth build is correct:
 

@@ -7,3 +7,10 @@ firth-haiku-rdna
 firth-shady
 firth-next
 firth.next
+
+firth-host
+firth-curl
+firth-gguf
+firth-sqlite
+firth-fuse
+firth-gguf-rdna
