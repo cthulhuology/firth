@@ -1,4 +1,4 @@
-\ SwiftForth words used by the native RDNA haiku compiler.
+\ SwiftForth words used by the RDNA backend and the haiku compiler.
 \ Scratch compilation stays in force: no blank lines inside a colon body.
 \ Haiku language words live in a side wordlist so they do not replace Firth.
 

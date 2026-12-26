@@ -1,4 +1,4 @@
-all: firth firth-raylib firth-haiku firth-haiku-rdna
+all: firth firth-raylib firth-haiku firth-rdna firth-haiku-rdna firth-shady
 
 
 firth-kernel:
@@ -17,17 +17,26 @@ firth-haiku: firth-raylib firth-haiku.f haiku/glsl.f haiku/compile.f \
 		haiku/run.f
 	./firth-raylib 's" firth-haiku.f" run'
 
-firth-haiku-rdna: firth-raylib firth-haiku-rdna.f haiku-rdna/compat.f \
-		haiku-rdna/rdna_asm.f haiku-rdna/kernel_prepare.f \
-		haiku-rdna/rdna_stack.f haiku-rdna/rdna_kernel.f \
+firth-rdna: firth-raylib firth-rdna.f rdna/compat.f rdna/rdna_asm.f \
+		rdna/rdna_scalar.f rdna/rdna_flow.f rdna/kernel_prepare.f \
+		rdna/rdna_stack.f rdna/rdna_kernel.f rdna/elf.f rdna/hsa.f \
+		rdna/rdna_math.f rdna/rdna_complex.f rdna/rdna_control.f \
+		rdna/rdna_random.f
+	./firth-raylib 's" firth-rdna.f" run'
+
+firth-haiku-rdna: firth-rdna firth-haiku-rdna.f \
 		haiku-rdna/shader_source.f haiku-rdna/shader_language.f \
-		haiku-rdna/elf.f haiku-rdna/hsa.f haiku-rdna/rdna_math.f \
-		haiku-rdna/rdna_complex.f haiku-rdna/rdna_control.f \
-		haiku-rdna/rdna_random.f haiku-rdna/haiku_state.f \
-		haiku-rdna/haiku-rdna.f haiku-rdna/viewer.f \
-		haiku-rdna/haiku_slideshow.f haiku-rdna/play.f
-	./firth-raylib 's" firth-haiku-rdna.f" run'
+		haiku-rdna/haiku_state.f haiku-rdna/haiku-rdna.f \
+		haiku-rdna/viewer.f haiku-rdna/haiku_slideshow.f \
+		haiku-rdna/play.f
+	./firth-rdna 's" firth-haiku-rdna.f" run'
+
+firth-shady: firth-haiku-rdna firth-shady.f shady/ttf.f shady/slug.f \
+		shady/slug-kernel.f shady/host.f shady/check.f shady/gpu.f \
+		shady/view.f shady/grid.f shady/crawl.f shady/show.f
+	./firth-haiku-rdna 's" firth-shady.f" run'
 
 .PHONY: all clean
 clean:
-	rm -f firth-kernel firth firth-raylib firth-haiku firth-haiku-rdna
+	rm -f firth-kernel firth firth-raylib firth-haiku firth-rdna \
+		firth-haiku-rdna firth-shady

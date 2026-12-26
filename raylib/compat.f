@@ -156,12 +156,13 @@ create pad 256 allot
 \ Store c through n bytes. A zero count stores nothing.
 
 : fill ( a n c -- )
-    >r
-    dup 0= if r> drop 2drop exit then
+    \ Keep the byte below the loop frame on the data stack.
+    swap
+    dup 0= if drop 2drop exit then
     0 do
-        dup i + r@ swap c!
+        dup 2 pick i + c!
     loop
-    drop r> drop ;
+    2drop ;
 
 \ Address range as the limit under the start.
 
@@ -319,6 +320,7 @@ create leave-base 16 cells allot
         dup leave-n <
     while
         dup leave-refs swap cells + @ resolve
+        0 over cells leave-refs + !
         1+
     repeat
     drop

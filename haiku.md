@@ -12,9 +12,9 @@ The local gallery is `haiku/salon`: 2499 `.forth` files, `catalog.tsv`, and a ma
 make
 ```
 
-`make` writes `./firth-kernel`, `./firth`, `./firth-raylib`, `./firth-haiku`, and `./firth-haiku-rdna`. The raylib image is `./firth` running `firth-raylib.f`. The haiku image is `./firth-raylib` running `firth-haiku.f`, which stages `haiku/glsl.f`, `haiku/compile.f`, and `haiku/run.f`. Later rebuilds use the source embedded in that image, so the `.f` files are not read again until you extend a fresh image.
+`make` writes `./firth-kernel`, `./firth`, `./firth-raylib`, `./firth-haiku`, `./firth-rdna`, `./firth-haiku-rdna`, and `./firth-shady`. The raylib image is `./firth` running `firth-raylib.f`. The haiku image is `./firth-raylib` running `firth-haiku.f`, which stages `haiku/glsl.f`, `haiku/compile.f`, and `haiku/run.f`. Later rebuilds use the source embedded in that image, so the `.f` files are not read again until you extend a fresh image.
 
-`./firth-haiku-rdna` is that same raylib image running `firth-haiku-rdna.f`. It compiles the same haiku sources to RDNA 3.5 machine code instead of GLSL. `haiku` and `salon` take the same counted paths. A frame needs a display and the AMD HSA runtime. `RDNA.md` describes the compiler, the runtime, and the libraries it needs.
+`./firth-rdna` is `./firth-raylib` running `firth-rdna.f`. `./firth-haiku-rdna` is that backend running `firth-haiku-rdna.f`. It compiles the same haiku sources to RDNA 3.5 machine code instead of GLSL. `haiku` and `salon` take the same counted paths. A frame needs a display and the AMD HSA runtime. `RDNA.md` describes the compiler, the runtime, and the libraries it needs.
 
 The image dlopens `libraylib`. It is not linked against it. A window needs a display. `curl` is used only when a URL is played.
 

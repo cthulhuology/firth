@@ -702,17 +702,45 @@ slideshow interval.
 cmp firth-haiku firth-haiku.next
 ```
 
-`firth-haiku-rdna.f` packages the native RDNA 3.5 compiler onto
-`./firth-raylib` and writes `./firth-haiku-rdna`. The same haiku sources
-compile to gfx1151 machine code instead of GLSL. `haiku` shows one file
-and `salon` plays a directory. SwiftForth words those sources expect live
-in `haiku-rdna/compat.f`.
+`firth-rdna.f` packages the RDNA 3.5 backend onto `./firth-raylib` and
+writes `./firth-rdna`. That image has the gfx1151 assembler, the AMDHSA
+writer, and the HSA queue. SwiftForth words those sources expect live in
+`rdna/compat.f`. `RDNA.md` describes the runtime.
 
 ```sh
-./firth-raylib 's" firth-haiku-rdna.f" run'
+./firth-raylib 's" firth-rdna.f" run'
+./firth-rdna 's" firth-rdna.next" rebuild'
+cmp firth-rdna firth-rdna.next
+```
+
+`firth-haiku-rdna.f` packages the native haiku compiler onto `./firth-rdna`
+and writes `./firth-haiku-rdna`. The same haiku sources compile to gfx1151
+machine code instead of GLSL. `haiku` shows one file and `salon` plays a
+directory.
+
+```sh
+./firth-rdna 's" firth-haiku-rdna.f" run'
 ./firth-haiku-rdna 's" haiku/samples/minimal.forth" haiku'
 ./firth-haiku-rdna 's" firth-haiku-rdna.next" rebuild'
 cmp firth-haiku-rdna firth-haiku-rdna.next
+```
+
+`firth-shady.f` packages the TrueType reader and the Slug renderer onto
+`./firth-haiku-rdna` and writes `./firth-shady`. Paths are counted strings.
+`SHADY.md` describes the checks, the pictures, and the haiku crawl.
+
+The image oracle builds these optional layers in its private directory and runs
+the font-independent native assertions in `tests/shady.f`. These cover CPU
+coverage, atlas serialization, grid placement, scalar branch fixups, and kernel
+emission without loading raylib or ROCr. It also requires a byte-identical
+self-rebuild of the complete Shady image. The compatibility layer clears
+resolved `leave` references so compilation addresses do not remain in saved
+data. GPU coverage comparisons and window smoke checks are separate commands
+documented in `SHADY.md`.
+
+```sh
+./firth-haiku-rdna 's" firth-shady.f" run'
+./firth-shady 's" /usr/share/fonts/TTF/DejaVuSans.ttf" slug-check bye'
 ```
 
 ### Floating-point words

@@ -19,7 +19,7 @@ Or you can build by hand:
     ./firth
 ```
 
-`make` builds firth-kernel, firth, firth-raylib, firth-haiku, and firth-haiku-rdna. The commands above build firth-kernel and then firth.
+`make` builds firth-kernel, firth, firth-raylib, firth-haiku, firth-rdna, firth-haiku-rdna, and firth-shady. The commands above build firth-kernel and then firth.
 
 You can verify that the firth build is correct:
 

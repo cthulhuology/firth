@@ -12,16 +12,17 @@ Build the image from the repository root. SwiftForth has to be on `PATH` for the
 make
 ```
 
-That writes `./firth-kernel`, `./firth`, `./firth-raylib`, `./firth-haiku`, and `./firth-haiku-rdna`. The native image is `./firth-raylib` running `firth-haiku-rdna.f`. A later rebuild uses the source embedded in the image:
+That writes `./firth-kernel`, `./firth`, `./firth-raylib`, `./firth-haiku`, `./firth-rdna`, `./firth-haiku-rdna`, and `./firth-shady`. The backend image is `./firth-raylib` running `firth-rdna.f`. The native haiku image is `./firth-rdna` running `firth-haiku-rdna.f`. A later rebuild uses the source embedded in the image:
 
 ```sh
-./firth-raylib 's" firth-haiku-rdna.f" run'
+./firth-raylib 's" firth-rdna.f" run'
+./firth-rdna 's" firth-haiku-rdna.f" run'
 ./firth-haiku-rdna 's" firth-haiku-rdna.next" rebuild'
 cmp firth-haiku-rdna firth-haiku-rdna.next
 rm firth-haiku-rdna.next
 ```
 
-`firth-haiku-rdna` is gitignored. Edited files under `haiku-rdna/` are picked up by running `firth-haiku-rdna.f` again from `./firth-raylib`. Rebuilding `./firth-haiku-rdna` alone recompiles the copy already inside it.
+`firth-rdna` and `firth-haiku-rdna` are gitignored. Edited files under `rdna/` are picked up by running `firth-rdna.f` again from `./firth-raylib`, then rebuilding the haiku image from `./firth-rdna`. Edited files under `haiku-rdna/` are picked up by running `firth-haiku-rdna.f` from `./firth-rdna`. Rebuilding an image alone recompiles the copy already inside it.
 
 A window needs three runtime pieces, all loaded by name. Nothing here is linked against them.
 
@@ -33,7 +34,7 @@ The OpenGL driver is only the raylib window. The haiku itself is a compute dispa
 
 ## How a haiku is compiled
 
-`firth-haiku-rdna.f` stages the compiler onto `./firth-raylib` in this order: `compat.f`, the gfx1151 assembler, the kernel buffer, the VGPR model, the kernel prologue helper, the token scanner, the colon-definition language, the AMDHSA writer, the HSA queue, float and complex emitters, predicated branches, the random step, the per-pixel scratch ABI, the haiku words, and the viewer. `haiku-rdna/compat.f` is the SwiftForth layer those files were written against. Haiku names live in a side wordlist, so `+`, `if`, and `:` in a haiku do not replace the Firth words.
+`firth-rdna.f` stages the GPU backend onto `./firth-raylib` in this order: `rdna/compat.f`, the gfx1151 assembler, the scalar helpers, the direct branches, the kernel buffer, the VGPR model, the kernel prologue helper, the AMDHSA writer, the HSA queue, float and complex emitters, predicated branches, and the random step. `firth-haiku-rdna.f` stages the haiku language onto `./firth-rdna`: the token scanner, the colon-definition language, the per-pixel scratch ABI, the haiku words, and the viewer. `rdna/compat.f` is the SwiftForth layer those files were written against. Haiku names live in a side wordlist, so `+`, `if`, and `:` in a haiku do not replace the Firth words. The Slug renderer in `SHADY.md` is a later image, `./firth-shady`, and it emits these instructions directly.
 
 `compile-native-haiku ( a u -- )` takes the source address and length. The scanner splits whitespace and drops `\` and `( )` comments. A token is resolved in three steps:
 
@@ -49,7 +50,7 @@ Each haiku word appends gfx1151 VALU instructions. The compiler keeps a model st
 
 The prologue turns the linear workitem id into pixel-center `x` and `y` in 0..1. `y` grows upward. `t` is the time uniform. The epilogue pads the stack to four channels, clamps each channel to 0..1, and stores four float32 values. The kernel ends with `s_endpgm`.
 
-`make-code-object` wraps those bytes in an AMDHSA v5 ELF for gfx1151. The kernel symbol is `experiment.kd`. The ELF buffer is 128 KiB. The instruction bytes themselves must be a whole number of dwords and at most 64 KiB. The loader rejects a different machine, a private-scratch field, or a kernarg larger than the 96 bytes it allocated.
+`make-code-object` wraps those bytes in an AMDHSA v5 ELF for gfx1151. The kernel symbol is `experiment.kd`. The ELF buffer is 128 KiB. The instruction bytes themselves must be a whole number of dwords and at most 64 KiB. The loader rejects a different machine, a private-scratch field, or a kernarg larger than the context allocated: 96 bytes for the haiku viewer and 128 for Shady.
 
 ## How a frame is displayed
 

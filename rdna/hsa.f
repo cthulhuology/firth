@@ -241,7 +241,9 @@ public
 \ 24/25 free wrapper,26/27 view wrapper (each begin/end).
 \ 28/29 additional submitted/completed kernel packets; 30 actual doorbell,
 \ 31 ordered kernel packets,32 submitted batch size (including serial=1).
-defer gpu-profile ['] 2drop is gpu-profile
+: ignore-profile 2drop ;
+
+defer gpu-profile ['] ignore-profile is gpu-profile
 \ Ordered scopes drain before CPU access or retiring a staged resource.
 defer gpu-retire ['] drop is gpu-retire
 defer gpu-host-sync ['] noop is gpu-host-sync
