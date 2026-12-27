@@ -29,9 +29,9 @@ s" /tmp/curl-with-types" rebuild
 
 ```
 
-`need` searches `$HOME/forth/firth/<repo>/<path>` first, dropping a trailing `.f`
+`need` searches `$HOME/firth/<repo>/<path>` first, dropping a trailing `.f`
 from the local repository directory name. `pkg-root! ( a n -- )` overrides this
-root. It then checks `$HOME/.forth-pkg/firth/<owner>/<repo>/<path>` and fetches a
+root. It then checks `$HOME/.firth/<owner>/<repo>/<path>` and fetches a
 cache miss from the original GitHub `master` raw-source URL. References reject
 empty components, `.` and `..`, and punctuation outside letters, digits, `_`,
 `-`, `.`, and path separators. Cache parents are created without a shell.

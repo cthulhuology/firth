@@ -126,7 +126,7 @@ pkg-count cell volatile
 \ Build an owner-specific native-source cache filename.
 : pkg-cache ( -- )
     pkg-home dup 255 > s" HOME path too long" ?err pkg-buf zplace
-    s" /.forth-pkg/firth/" pkg-buf 256 pkg-append
+    s" /.firth/" pkg-buf 256 pkg-append
     pkg-user zcount pkg-buf 256 pkg-append
     s" /" pkg-buf 256 pkg-append
     pkg-repo zcount pkg-buf 256 pkg-append
