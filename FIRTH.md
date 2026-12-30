@@ -953,3 +953,179 @@ The working implementation also has these bounds:
   snapshots are not implemented. Guard gaps do not provide a recovery handler.
 - Code and the data/scratch mapping are writable and executable. Page sealing
   and comprehensive stack/allocation bounds checking are not implemented.
+
+## Native editor and debugger
+
+Build with `make firth-editor`, then run `./firth-editor editor` from the repository
+root. The image extends `firth-shady`; `editor-font ( path-a path-n -- )` selects a
+monospace TrueType font instead of the default DejaVu Sans Mono. It builds an ASCII
+atlas with Shady's analytic Slug coverage and draws it through raylib. Opening the
+editor requires a display and raylib, but no RDNA device or HSA initialization.
+The build writes `firth-editor.next` and renames it over `firth-editor`, allowing
+a running editor to keep using its existing executable until restarted.
+
+The window shows source, data/return/floating stacks, all general registers and
+RIP, data memory, direct call edges, breakpoints/watches, session transcript, and
+a persistent REPL line. Source and transcript occupy the main workspace, side by
+side at widths of 2600 pixels or more and vertically stacked below that. Drag
+the divider to change their proportions (20–80%). The right sidebar contains
+memory, call flow, and breakpoints alongside a narrow column of registers and
+three independently labelled stack panels. The minimum window is 1400×1000.
+There is no separate application banner. The source panel's footer shows editor
+mode, document name, dirty state, and stopped state. The persistent REPL input
+belongs to the transcript panel's footer and follows its width when resized.
+Both footers are 26 pixels high and share a text baseline in side-by-side mode.
+A single bottom status line contains the key guide and operation feedback.
+`bye` in the REPL releases the window texture, closes the window, restores the
+previous timer and terminal input/output, clears the editor debugger hook, and
+exits the process successfully;
+this also works from a suspended debugger command. `:q` continues to close just
+the editor window and return to the terminal REPL.
+The editor initially opens the complete retained system source at `main`, with
+its direct call map already populated. Transcript output wraps at word boundaries;
+only words wider than a panel are split. Scrollback counts visible wrapped rows
+and reflows on resize without changing exported transcript bytes. Source keeps
+physical lines intact and scrolls horizontally to follow the cursor.
+Floating values are shown as exact 80-bit hexadecimal values, ST0 first. Register values at a running REPL are input-boundary snapshots;
+a stopped program shows its actual kernel-saved context. Stack slices can be
+scrolled with Ctrl-PgUp/PgDn or the mouse wheel. Memory, call-flow, transcript,
+and breakpoint/watch panels also scroll with the wheel. Click source to position
+its cursor, or click the REPL to focus it. Tab switches source/REPL focus; Escape leaves insert, command,
+or search mode without closing the window.
+
+Switching from source to the REPL (Escape then Tab, or clicking the transcript's
+input footer) automatically compiles a snapshot of edits before giving the REPL
+focus. New words are immediately callable there. A fresh working file is evaluated
+in full; subsequent switches without edits skip evaluation. The system-source
+view starts as already compiled and evaluates only changed scratch-separated
+source units. Matching unchanged units, including startup effects, are skipped;
+blank lines inside strings or parenthesized comments remain inside their unit.
+Compilation tracks live revisions separately from saving: saving does not imply
+compilation, and automatic compilation does not save files. Undoing an evaluated
+edit causes the restored source to be compiled on the next switch.
+
+A failed compilation keeps source focus and reports its diagnostic in the
+transcript; fix the source and switch again to retry. Native Firth publication
+and shadowing still apply: already emitted definitions are not rolled back,
+existing machine calls are not rewritten, and deleting text does not remove an
+old dictionary word. The explicit `:eval` command still evaluates the whole
+current buffer. Automatically compiled lines are retained in command history.
+
+Source supports vi motions `h j k l w b 0 $ gg G`, counts on ordinary motions,
+`i a o O`, `x dd yy p`, `/pattern n N`, `u`, and Ctrl-R. An insert session is one
+undo group; normal edits have separate groups. Undo/redo restores text and cursor,
+tracks the saved revision, and discards the redo branch after a new edit. Buffer
+contents are preserved byte for byte, including UTF-8, but motions are byte based
+and the initial renderer displays printable ASCII. This is a vi-style subset,
+not a Vim implementation. Documents are limited to 4 MiB.
+
+Editor commands start with `:` in source normal mode:
+
+| Command | Operation |
+| --- | --- |
+| `:help` | Print commands into the scrollable transcript. |
+| `:e path`, `:e! path` | Open a file; `!` explicitly discards dirty text. |
+| `:w [path]`, `:wq`, `:q`, `:q!` | Save or close; closing returns to the same terminal REPL. |
+| `:eval` | Compile document lines through the native REPL, ending with a blank line. |
+| `:source`, `:word name`, `:locate name` | Browse all retained source or jump to a documented definition. |
+| `:line N`, `:N`, `NG` | Jump to one-based physical line N in the current buffer. |
+| `:where name` | Index exact source references and select the first occurrence. |
+| `:next`, `:prev`, `n`, `N` | Move forward/backward through indexed references, wrapping at either end. |
+| `:calls name`, `:callers name` | Cache actual direct calls/tail calls out of or into a definition. |
+| `:b name`, `:bc name`, `:clear` | Set/clear the runtime's one-shot breakpoints. |
+| `:data offset` | Inspect data at a decimal byte offset from `'DATA @d`. |
+| `:watch offset length`, `:unwatch slot` | Add/remove a data-change watch; slots start at zero. |
+| `:history`, `:replay first [last]` | List command IDs or reexecute an inclusive original history range. |
+| `:history-write path`, `:log-write path` | Export replayable commands or the complete transcript. |
+
+While the editor is open, the native REPL words `locate name` and `where name`
+navigate the source panel instead of printing terminal listings. `locate` places
+the cursor on the definition line with its documentation above it, updates the
+selected word and call map, and focuses source. A definition line already present
+in the current document is selected in place, including newly compiled session
+words in an unsaved buffer; document identity, edits, undo history, and filename
+are preserved. Replacing the buffer still requires clean source. Navigation errors
+(including invalid source locations, stale references, and invalid line numbers)
+are caught and reported in the REPL without exiting the editor.
+`where` indexes exact tokens in
+a snapshot of the complete retained source, including definition tokens while
+excluding comments, quoted strings, and longer names. The selected token is
+highlighted, and the status line reports its occurrence number and total. Use
+`n`/`N` in source normal mode, `:next`/`:prev`, or `where-next`/`where-prev` in the
+REPL to traverse the matches. Rerun `where name` to include subsequently compiled
+source. Edits invalidate cached offsets; navigation refuses stale offsets and
+protects unsaved text. Starting `/pattern` returns `n`/`N` to substring search.
+`N goto-line` is also available from the REPL. Invalid line numbers leave the
+cursor unchanged. Outside the window, `locate` and `where` keep their original
+terminal behavior.
+
+Paths in editor commands are single tokens. Saving writes an exclusive sibling
+`path.firth-save`, preserves existing access permissions, flushes it, and renames
+it over the destination. Failed reads retain the document and journals; failed
+saves retain dirty text and the original file. An existing sibling is never
+overwritten. Source browsing protects dirty text. `:source` followed by `/pattern`
+searches the complete retained source; `:word` moves the cursor to a documented
+definition in that same complete source buffer. `:eval` emits new definitions,
+so normal Firth shadowing and scratch/blank-line semantics apply. `run` also feeds selected files through the
+editor's native reader and returns to the window at EOF.
+
+F9 toggles the selected definition's breakpoint. F5 continues, F10 executes one
+native instruction, and F6 abandons the interrupted command. Breakpoints remain
+one-shot, as in the terminal debugger. A stopped definition is selected
+in source automatically unless doing so would discard dirty edits. Call maps
+use the bounded native instruction decoder, not source spelling. Indirect calls
+through execution tokens and computed addresses are not inferred.
+
+The memory view marks each byte `V` when it belongs to a registered `volatile`
+range, and `.` otherwise. Offsets and reads are bounded by allocated Firth data.
+There are sixteen change watches, each covering at most 256 bytes of this space.
+Use `address length ed-watch drop` from the REPL for an explicit address. To run a
+word under watches, use `['] word watch-run`. The monitor single-steps actual
+instructions and stops after a watched value changes; it detects changes rather
+than read access or a write of identical bytes. F5 resumes monitoring, and F10
+steps once without automatically running further. `ed-watch-budget !` controls
+the instruction budget between visible stops (default 100000). This software
+mode is deliberately slower than ordinary execution.
+
+A guarded 100 ms SIGALRM service provides quiet inspection frames during native
+application computation, including nonterminating user loops. Any key or click
+can retain such a pause for REPL inspection; F5 resumes it. Idle editor frames
+are not command history entries. The service avoids compiler/editor internals
+and foreign code; time spent inside a blocking foreign call or a prebuilt library
+loop can delay the window until application code is reached again. Its prior
+signal disposition and interval timer are restored when the window closes.
+The existing SIGTRAP machinery preserves the interrupted stacks, scratch,
+parser/hooks, signal mask, and floating environment for both explicit and quiet
+stops. Inspection uses separate stacks. As in the terminal debugger, definitions
+compiled during a stop are temporary, while ordinary memory edits persist. General
+fault recovery for SIGSEGV/SIGILL is still outside the runtime's contract.
+
+The session retains every submitted Firth line, editor command, diagnostic, and
+Firth text output without a fixed scrollback limit. Up/Down recalls editable REPL
+commands; PgUp/PgDn scroll output. Replay creates new entries and stops at the
+original requested endpoint. Replay-control entries are skipped to avoid chasing
+new replay requests. Replay reexecutes commands against current state, including
+file and other side effects; it does not rewind the native machine or undo those
+effects. Editor undo affects document text only. History and transcript live in
+memory until exported. The history export is Firth source; it requires the editor
+image for recorded editor commands. Native C stdout/stderr bypasses the Firth text
+sink. Session buffers, pointers, texture handles, timer installation, and hooks
+are volatile; saved executables restart with terminal input and fresh UI state.
+
+`cli-reader` is an optional native input xt. `cli-writer ( a n fd -- )` optionally
+receives Firth stdout/stderr text; zero selects ordinary terminal behavior.
+`debug-filter` returns zero for a normal stop, two for a quiet inspection entry,
+or another nonzero value to single-step without showing the stopped CLI. The
+raw signal entry records signal number, `si_code`, and breakpoint hits separately,
+so quiet ticks cannot consume a real breakpoint. `editor-frame` optionally holds
+an xt called after each rendered frame for extensions and deterministic UI tests.
+
+The full image oracle builds the editor privately, runs document, layout, wrapping, source-navigation, and compilation checks in
+`tests/editor.f` and
+`tests/editor-io.f`, verifies new native words and unchanged side effects with
+`tests/editor-auto.f`, checks unsaved live-definition navigation and error recovery
+with `tests/editor-locate.f`, exercises real watch/step/breakpoint and timer stops, and
+requires byte-identical normal and shifted-address rebuilds. These checks do not
+require a display or font. The window is also exercised separately with real
+compilation, breakpoint inspection, stepping/continuation, floating-stack
+preservation, and recovery from an infinite native loop.

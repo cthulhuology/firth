@@ -3,7 +3,7 @@
 \ Create or truncate a file using an ANS access mode.
 : create-file ( a n fam -- fd ior )
     >r >path r> 576 or 384 sys_open,
-    dup 0< if drop -1 else 0 then ;
+    dup 0< if drop 0 -1 else 0 then ;
 
 \ Write all requested bytes, retrying interrupted writes.
 : write-file ( a n fd -- ior )
@@ -39,7 +39,7 @@ def u32-field@ ( a -- u )
         else
             10 /mod swap
         then
-        48 + hold
+        48 + -1 holdp +! holdp @ c!
         dup 0=
     until
     drop holdp @ holdbuf 128 + over - ;

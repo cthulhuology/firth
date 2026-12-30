@@ -1,5 +1,5 @@
 all: firth firth-raylib firth-haiku firth-rdna firth-haiku-rdna firth-shady \
-	firth-host firth-curl firth-gguf firth-sqlite firth-fuse
+	firth-host firth-curl firth-gguf firth-sqlite firth-fuse firth-editor
 
 
 firth-kernel:
@@ -37,6 +37,11 @@ firth-shady: firth-haiku-rdna firth-shady.f shady/ttf.f shady/slug.f \
 		shady/view.f shady/grid.f shady/crawl.f shady/show.f
 	./firth-haiku-rdna 's" firth-shady.f" run'
 
+firth-editor: firth-shady firth-editor.f compat/io.f editor/model.f \
+		editor/inspect.f editor/navigate.f editor/schedule.f editor/layout.f editor/compile.f editor/window.f editor/main.f
+	./firth-shady 's" firth-editor.f" run'
+	mv -f firth-editor.next firth-editor
+
 firth-host: firth firth-host.f compat/core.f compat/host.f compat/io.f
 	./firth 's" firth-host.f" run'
 
@@ -62,4 +67,4 @@ firth-gguf-rdna: firth-rdna firth-gguf-rdna.f compat/io.f gguf/ggml-types.f \
 clean:
 	rm -f firth-kernel firth firth-raylib firth-haiku firth-rdna \
 		firth-haiku-rdna firth-shady firth-host firth-curl firth-gguf \
-		firth-sqlite firth-fuse firth-gguf-rdna
+		firth-sqlite firth-fuse firth-gguf-rdna firth-editor firth-editor.next

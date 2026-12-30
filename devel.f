@@ -803,6 +803,9 @@ def debug-resume
 : abort-trap
     trap-registers 128 + ['] cli-reset >code swap ! cont ;
 
+\ Optional inspector filter: 0 stops, 2 quietly inspects, other values single-step.
+0 value debug-filter
+
 \ Save compiler/input state and enter the stopped CLI on its own two stacks.
 : debug-enter
     DS0 @d 24 debug-cell ! RS0 @d 32 debug-cell ! >SCRATCH @d 40 debug-cell !
@@ -821,26 +824,34 @@ def debug-resume
     debug-data DS0 !d debug-return 65536 + RS0 !d 0 >SCRATCH !d
     0 to input-fd 0 to argv-index 0 to input-eof
     0 $5401 tty-settings sys_ioctl, 0= to prompt?
-    s" stopped at " type 168 debug-cell @ dup 16 .hex dis.symbol cr
-    s" cont  step  regs  trap.s  abort-trap" type cr cli-init cli-enter ;
+    debug-filter if debug-filter execute else 0 then
+    dup 2 <> if if step then 0 then
+    2 <> if
+        s" stopped at " type 168 debug-cell @ dup 16 .hex dis.symbol cr
+        s" cont  step  regs  trap.s  abort-trap" type cr
+    then cli-init cli-enter ;
 
-\ Handle SIGTRAP using the Linux x86-64 ucontext ABI; no Forth call precedes unpatching.
+\ Capture SIGTRAP or a guarded inspector signal before calling any patched Forth code.
 def debug-signal
     org, r13 rbx mov, r13 |HDROFF| #add,
     r11 'DATA [r13] mov, r11 debug-state-offset #add,
-    0 [r11] rdx mov, 8 [r11] rsp mov,
+    0 [r11] rdx mov, 8 [r11] rsp mov, 184 [r11] rdi mov,
     rcx 1 #mov, 16 [r11] rcx mov,
     rdi 168 [rdx] mov,
-    rcx 8 [rsi] movl, rcx 2 #cmp, 3 #je, rdi dec,
+    rcx 8 [rsi] movl, 176 [r11] rcx mov, rcx 2 #cmp, 3 #je, rdi dec,
+    rcx 184 [r11] mov, rcx 5 #cmp, 3 #je, rdi inc,
     168 [r11] rdi mov,
     rcx 176 [rdx] mov, rcx -257 #and, 176 [rdx] rcx mov,
+    rcx rcx xor, 200 [r11] rcx mov,
     r8 'DATA [r13] mov, r8 breakpoint-table-offset #add, r10 16 #mov,
     mark
         r9 0 [r8] mov, r9 r9 test, 5 #jnz, patch
         rcx rcx xor, rcx 8 [r8] movb, 0 [r9] rcx movb,
+        rcx 184 [r11] mov, rcx 5 #cmp, 5 #je, patch
         r9 rdi cmp, 5 #je, patch
         168 [rdx] r9 mov, rcx rcx xor, 0 [r8] rcx mov,
-        resolve resolve
+        rcx 1 #mov, 200 [r11] rcx mov,
+        resolve resolve resolve
         r8 16 #add, r10 dec,
     mark 6 + - #jnz,
     rbp 'DATA [r13] mov, rbp debug-data-offset #add,

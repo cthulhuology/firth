@@ -80,7 +80,7 @@ def !x ( n a -- )
 
 : open-file ( a n fam -- fd ior )
     >r >path r> 0 sys_open,
-    dup 0< if drop -1 else 0 then ;
+    dup 0< if drop 0 -1 else 0 then ;
 
 \ Close a descriptor opened by open-file.
 

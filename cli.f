@@ -24,8 +24,16 @@ create tty-settings 64 allot
 \ Track whether input comes from an interactive terminal.
 0 value prompt?
 
+\ Optional process-local reader installed by a graphical inspector.
+0 value cli-reader
+
+\ Optional text sink receiving ( address length descriptor -- ).
+0 value cli-writer
+
 \ Write a diagnostic to stderr.
-: diagnostic ( a n -- ) 2 -rot sys_write, drop ;
+: diagnostic ( a n -- )
+    cli-writer if 2 cli-writer execute exit then
+    2 -rot sys_write, drop ;
 
 \ Report an input or output failure and exit nonzero.
 : cli-fail ( a n -- )
@@ -36,6 +44,7 @@ create tty-settings 64 allot
 
 \ Write a byte string to stdout, handling short writes and interruptions.
 : type ( a n -- )
+    cli-writer if 1 cli-writer execute exit then
     begin dup 0 > while
         2dup 1 -rot sys_write, dup -4 = if drop else
             dup 0 <= if s" output failed" cli-fail then /string
@@ -144,7 +153,8 @@ def cli-enter
 
 \ Install the CLI reader and error hook.
 : cli-init
-    ['] cli-accept >ACCEPT !d ['] cli-error >ERROR !d ;
+    cli-reader dup 0= if drop ['] cli-accept then >ACCEPT !d
+    ['] cli-error >ERROR !d ;
 
 \ Reserve storage for pathbuf.
 create pathbuf |TIB| 1+ allot
