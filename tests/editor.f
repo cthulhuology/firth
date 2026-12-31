@@ -62,8 +62,8 @@ create et-original 97 c, 98 c, 99 c, 10 c, 120 c, 121 c, 122 c, 10 c,
 \ Reject watching code rather than allocated data.
 : et-bad-watch code-origin cell ed-watch drop ;
 
-\ Reject an oversized watch before touching the watch table.
-: et-big-watch et-data 257 ed-watch drop ;
+\ Reject a watch extending beyond the allocated data frontier.
+: et-big-watch et-data >DATA @d ed-watch drop ;
 
 \ Reject replay of a nonexistent command identifier.
 : et-bad-replay 999999 ed-replay-one ;
@@ -314,8 +314,24 @@ create ea-append
     ed-eval-job @ ed-eval-job-length @ s" : short-word 1 ;" et-contains et-ok ea-finish
     ed-eval-discard s" " ed-text 0 ed-focus ! 0 ed-mode ! ;
 
+\ Repeat the previous slash search on empty Enter, including wrapping and no prior pattern.
+: en-repeat-search ( -- )
+    s" one two one" ed-text
+    3 ed-prompt s" one" ed-line swap move 3 ed-line-length ! ed-submit
+    ed-cursor @ 8 = et-ok ed-search ed-counted s" one" compare 0= et-ok
+    3 ed-prompt ed-submit ed-cursor @ 0= et-ok
+    ed-search ed-counted s" one" compare 0= et-ok
+    ed-mode @ 0= et-ok ed-focus @ 0= et-ok ed-line-length @ 0= et-ok
+    3 ed-prompt ed-submit ed-cursor @ 8 = et-ok
+    110 ed-normal-key ed-cursor @ 0= et-ok
+    3 ed-prompt s" two" ed-line swap move 3 ed-line-length ! ed-submit
+    ed-cursor @ 4 = et-ok ed-search ed-counted s" two" compare 0= et-ok
+    3 ed-prompt ed-submit ed-cursor @ 4 = et-ok
+    0 ed-search c! 3 ed-prompt ed-submit ed-cursor @ 4 = et-ok
+    ed-search c@ 0= et-ok ed-mode @ 0= et-ok ed-focus @ 0= et-ok ;
+
 \ Run the editor model without a display or GPU.
-et-model et-more et-display en-navigation ea-model
+et-model et-more et-display en-navigation ea-model en-repeat-search
 
 \ Exercise actual immediate REPL words with the editor routing enabled.
 1 ed-opened ! ['] ed-output to cli-writer

@@ -930,15 +930,12 @@ def (trap) $cc ,c ret,
 devel-data-start >dfa here over - volatile
 
 \ Remember the library path selected before binding system.
-
 library-offset @ value prior-library-offset
 
 \ Remember the library length selected before binding system.
-
 library-length @ value prior-library-length
 
 \ Run a shell command. The argument is a NUL-terminated string.
-
 library libc libc.dll libc.so.6
 
 function: system ( a -- i )
@@ -952,15 +949,12 @@ prior-library-length dup library-length ! drop
 prior-library-offset dup library-offset ! drop
 
 \ Hold one command copied from the remainder of a source line.
-
 create shell-cmd 1024 allot
 
 \ Byte count of the command in shell-cmd, excluding the NUL.
-
 0 value shell-len
 
 \ Copy the rest of the line and pass it to system. Spaces after $ are skipped.
-
 : $ ( "rest-of-line" -- i )
     0 to shell-len
     begin

@@ -7,7 +7,6 @@ s" raylib/compat.f" run
 s" raylib/cstruct.f" run
 
 \ Fail the session when two cells differ.
-
 : expect ( expected got -- )
     2dup <> if
         swap
@@ -17,7 +16,6 @@ s" raylib/cstruct.f" run
     2drop ;
 
 \ Rightmost local is the top cell.
-
 : add3
     locals| a b c |
     a b + c + ;
@@ -25,21 +23,18 @@ s" raylib/cstruct.f" run
 1 2 3 add3 6 expect
 
 \ A zero-length z" still has a terminator. The length word sees the text only.
-
 : hi-len
     z" hi" zcount nip ;
 
 hi-len 2 expect
 
 \ Pictured output keeps the sign in front of the digits.
-
 : neg42
     -42 dup abs s>d <# #s rot sign #> ;
 
 neg42 s" -42" compare 0 expect
 
 \ leave must skip the loop epilogue exactly once.
-
 : sumleave
     0 10 0 do
         i 5 = if leave then
@@ -49,7 +44,6 @@ neg42 s" -42" compare 0 expect
 sumleave 10 expect
 
 \ Packed fields. The size word is patched when ;struct runs.
-
 struct /Pair
     c_int pair.a
     c_int pair.b

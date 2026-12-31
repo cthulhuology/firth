@@ -1,7 +1,6 @@
 \ Perspective crawl used as a mask for haiku color.
 \ slug-frames writes /tmp/sw.png. slug-show opens a window.
 \ The salon is haiku/salon. The canvas stays 256 by 256.
-
 16 constant show-cols
 
 28 constant show-rows
@@ -99,19 +98,16 @@ create show-texture 24 allot
 show-texture 24 volatile
 
 \ Copy one code object out of the shared ELF buffer.
-
 : cache-elf ( src bytes dest sizevar -- )
     >r
     over show-cache > s" code object cache is too small" ?err
     swap dup r> !x move ;
 
 \ True when the path ends in .forth.
-
 : forth-file? ( z -- flag )
     z" .forth" IsFileExtension 1 and ;
 
 \ Keep salon .forth paths. The list stays live until the driver finishes.
-
 : scan-salon ( a u -- )
     dup 255 > s" salon path too long" ?err
     show-salon zplace
@@ -128,7 +124,6 @@ show-texture 24 volatile
     loop ;
 
 \ Read one haiku. The descriptor is closed before the source is compiled.
-
 : read-haiku ( z -- a u )
     zcount r/o open-file throw >r
     r@ file-size throw 0<> s" haiku source too long" ?err
@@ -138,7 +133,6 @@ show-texture 24 volatile
     show-src show-len @ ;
 
 \ Compile show-flist[show-hidx] and keep its ELF. A failure throws.
-
 : compile-current ( -- )
     show-flist show-hidx @ cells + @ read-haiku
     slug-w native-width !
@@ -153,7 +147,6 @@ show-texture 24 volatile
     ." haiku " show-flist show-hidx @ cells + @ zcount type cr ;
 
 \ Advance until one salon file compiles.
-
 : load-haiku ( -- )
     show-files @ 0= s" salon has no haiku files" ?err
     show-files @ 0 ?do
@@ -167,7 +160,6 @@ show-texture 24 volatile
     true s" no salon file compiled" ?err ;
 
 \ Place the crawl, including the Forth lines under the opening.
-
 : lay-show ( -- )
     show-cols grid-cols !
     cell-host @ show-cells 4 * erase
@@ -183,13 +175,11 @@ show-texture 24 volatile
     s" NO GLSL NO HIP" 0 22 lay-text ;
 
 \ Cache the crawl and composite kernels. The next build reuses the ELF buffer.
-
 : build-fixed ( -- )
     build-crawl-kernel show-crawl-elf show-crawl-size cache-elf
     build-composite-kernel show-comp-elf show-comp-size cache-elf ;
 
 \ Perspective arguments for the crawl pass.
-
 : show-args ( -- )
     gpu-arguments >r
     gmax @ r@ 40 + l!
@@ -203,7 +193,6 @@ show-texture 24 volatile
     show-rows s>f r> 72 + sf! ;
 
 \ Allocate the three pictures and the atlas buffers.
-
 : alloc-show ( -- )
     slug-n 16 * gpu-buffer show-cov !
     slug-n 96 * gpu-buffer show-color !
@@ -218,7 +207,6 @@ show-texture 24 volatile
     show-text @ gpu-host drop cell-host ! ;
 
 \ Crawl coverage, haiku color, then the masked composite.
-
 : one-frame ( -- )
     show-crawl-elf show-crawl-size @ gpu-kernel
     show-cov @ 0 gpu-bind
@@ -240,7 +228,6 @@ show-texture 24 volatile
     slug-n 1 gpu-dispatch ;
 
 \ Point slug-image at the packed pixels.
-
 : show-image ( -- )
     slug-image 24 erase
     slug-pixels slug-image !
@@ -250,7 +237,6 @@ show-texture 24 volatile
     PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 slug-image 20 + l! ;
 
 \ Draw the composite across the window.
-
 : paint-show ( -- )
     show-source 16 erase
     slug-w s>f show-source 8 + sf!
@@ -261,7 +247,6 @@ show-texture 24 volatile
     show-texture show-source show-dest show-origin 0e WHITE DrawTexturePro ;
 
 \ Advance the crawl and wrap it back to the top.
-
 : step-scroll ( -- )
     show-scroll f@ 0.12e f+
     fdup 25e f> if
@@ -270,7 +255,6 @@ show-texture 24 volatile
     show-scroll f! ;
 
 \ Load the font's atlas, the fixed kernels, and the first haiku.
-
 : open-show ( -- )
     s"  ALONGTIMEGINYFRWSHDVCO35PUBK" set-atlas
     0e show-scroll f!
@@ -297,7 +281,6 @@ show-texture 24 volatile
 
 \ Headless frames. n is the frame count and a u is the TrueType path.
 \ The first drawn haiku is the first salon file that compiles.
-
 : (slug-frames) ( n a u -- )
     2 pick 0> 0= s" frame count must be positive" ?err
     load-font
@@ -314,13 +297,11 @@ show-texture 24 volatile
     gpu-close ;
 
 \ Write the last of n crawl frames to /tmp/sw.png.
-
 : slug-frames ( n a u -- )
     ['] (slug-frames) slug-guard ;
 
 \ Windowed crawl. The first drawn haiku is the second one that compiles,
 \ because the loop treats the unset cycle as a change. Q closes the window.
-
 : (slug-show) ( a u -- )
     {: | frames :}
     load-font
@@ -362,7 +343,6 @@ show-texture 24 volatile
     gpu-close ;
 
 \ Open the crawl window. The path is the TrueType file.
-
 : slug-show ( a u -- )
     ['] (slug-show) slug-guard ;
 

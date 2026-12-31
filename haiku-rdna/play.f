@@ -6,7 +6,6 @@
 dwell 4 erase
 
 \ Open the raylib window at the given size.
-
 : open-viewer ( w h -- )
     0 SetConfigFlags
     z" Forth Haiku - native RDNA 3.5" InitWindow
@@ -14,7 +13,6 @@ dwell 4 erase
 
 \ Select the render size, allocate the canvas, and open the GPU.
 \ A zero requested width uses n for both sides.
-
 : use-canvas ( n -- )
     requested-width @ 0= if
         dup requested-width !
@@ -27,7 +25,6 @@ dwell 4 erase
     dispatch-pixels @ 96 gpu-open ;
 
 \ Draw one frame and count it.
-
 : show-frame ( -- )
     reload-if-changed
     render-native
@@ -39,7 +36,6 @@ dwell 4 erase
     1 frame-count +! ;
 
 \ True when the user quits or the frame limit is reached.
-
 : show-done? ( -- flag )
     WindowShouldClose 1 and
     KEY_Q IsKeyPressed 1 and or
@@ -48,7 +44,6 @@ dwell 4 erase
     then ;
 
 \ Run until show-done?. A slideshow also advances on its dwell.
-
 : show-loop ( -- )
     begin
         slideshow-mode @ if
@@ -60,7 +55,6 @@ dwell 4 erase
     until ;
 
 \ Run xt. Print a caught error. Skip cleanup while a dispatch is still in flight.
-
 : guarded ( xt -- )
     catch ?dup if
         dup -2 = if
@@ -73,7 +67,6 @@ dwell 4 erase
     in-flight @ 0= if cleanup then ;
 
 \ Show one compiled file in a 256 window. The default render size is 512.
-
 : show-file ( -- )
     256 256 open-viewer
     512 use-canvas
@@ -86,7 +79,6 @@ dwell 4 erase
     show-loop ;
 
 \ Play the directory named by source-path. The default canvas is 800.
-
 : show-salon ( -- )
     source-path zcount fill-playlist
     show-n @ 0= s" no haikus in directory" ?err
@@ -102,7 +94,6 @@ dwell 4 erase
     show-loop ;
 
 \ Compile and show one haiku. Compatibility mode is the viewer default.
-
 : haiku ( a n -- )
     true native-permissive !
     false fixed-time !
@@ -113,7 +104,6 @@ dwell 4 erase
     ['] show-file guarded ;
 
 \ Compile and play a directory. Dwell stays at 8 seconds unless already set.
-
 : salon ( a u -- )
     true native-permissive !
     false fixed-time !
@@ -125,7 +115,6 @@ dwell 4 erase
     ['] show-salon guarded ;
 
 \ Render one hidden 256 frame. The float is the shader time, in seconds.
-
 : export-now ( -- )
     256 256 configure-canvas
     prepare-image
@@ -135,7 +124,6 @@ dwell 4 erase
     export-frame ;
 
 \ Write one PNG of a haiku. ( F: seconds -- )
-
 : export-haiku ( src-a src-n dst-a dst-n -- )
     uniform-time sf!
     true fixed-time !

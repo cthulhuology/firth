@@ -1,6 +1,5 @@
 \ Character grid. One dispatch paints an 8 by 8 cell atlas.
 \ The picture is /tmp/grid.png. Index 0 of the atlas is a space.
-
 8 constant grid-n
 
 32 constant grid-cell-size
@@ -42,7 +41,6 @@ fvariable row-g
 fvariable row-b
 
 \ Store r g b into one cell. b is the top float.
-
 : cell-color ( i -- ) ( F: r g b -- )
     color-host @ swap 16 * + >r
     r@ 8 + sf!
@@ -50,7 +48,6 @@ fvariable row-b
     r> sf! ;
 
 \ Paint one grid row with the current color.
-
 : row-color ( row -- ) ( F: r g b -- )
     row-b f!
     row-g f!
@@ -63,7 +60,6 @@ fvariable row-b
     ;
 
 \ White cells, then cyan, yellow, and green on the text rows.
-
 : fill-colors ( -- )
     grid-cells 0 ?do
         1e 1e 1e i cell-color
@@ -73,7 +69,6 @@ fvariable row-b
     0.5e 1e 0.6e 5 row-color ;
 
 \ Place FORTH, GPU, and RDNA into the cell buffer.
-
 : lay-grid ( -- )
     grid-n grid-cols !
     cell-host @ grid-cells 4 * erase
@@ -82,14 +77,12 @@ fvariable row-b
     s" RDNA" 1 5 lay-text ;
 
 \ Cell size and the largest band count.
-
 : grid-args ( -- )
     gpu-arguments >r
     grid-cell-size s>f r@ 40 + sf!
     gmax @ r> 44 + l! ;
 
 \ Build the atlas, dispatch the grid kernel, and write /tmp/grid.png.
-
 : (slug-grid) ( a u -- )
     load-font
     s"  FORTHGPUDNA" set-atlas
@@ -126,7 +119,6 @@ fvariable row-b
     gpu-close ;
 
 \ Render the FORTH / GPU / RDNA grid. The path is the TrueType file.
-
 : slug-grid ( a u -- )
     ['] (slug-grid) slug-guard ;
 

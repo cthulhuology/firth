@@ -6,7 +6,6 @@
 \ ---- bytecode and the private dictionary ----
 
 \ Opcode, then payload. 0 return, 1 primitive xt, 2 literal, 3 user ip.
-
 8192 constant hcode-max
 
 create hcode hcode-max cells allot
@@ -47,7 +46,6 @@ variable hrsp
 create hret hret-max cells allot
 
 \ Append one bytecode cell.
-
 : h, ( n -- )
     haiku-bad if drop1 exit then
     hhere @ hcode-max >= if
@@ -59,7 +57,6 @@ create hret hret-max cells allot
     1 hhere +cell ;
 
 \ Publish one haiku name. kind 0 stores an xt and kind 1 stores an ip.
-
 : hadd ( kind data a n -- )
     haiku-bad if drop2 drop2 exit then
     dup hname-max >= if drop2 drop2 s" haiku name too long" haiku-error exit then
@@ -72,7 +69,6 @@ create hret hret-max cells allot
     1 hcount +cell ;
 
 \ Search from the newest name. Failure leaves ( 0 0 0 ).
-
 : hfind ( a n -- kind data flag )
     swap hf-a cell!
     dup hf-n cell!
@@ -93,7 +89,6 @@ create hret hret-max cells allot
     again ;
 
 \ ---- source cleanup ----
-
 65536 constant cleanmax
 
 create clean cleanmax allot
@@ -108,14 +103,12 @@ variable tok0
 variable tok-done
 
 \ Append one cleaned character.
-
 : c>clean ( c -- )
     clen @ cleanmax >= if drop1 s" haiku too long" haiku-error exit then
     clean clen @ + cstore
     1 clen +cell ;
 
 \ Fold comments and newlines to spaces so a colon may span lines.
-
 : take-ch ( c -- )
     haiku-bad if drop1 exit then
     pstate @ 0= if
@@ -145,7 +138,6 @@ variable tok-done
     again ;
 
 \ ---- literals ----
-
 create litbuf 64 allot
 
 variable litn
@@ -153,7 +145,6 @@ variable hd-a
 variable hd-n
 
 \ True when the token already contains a decimal point or an exponent.
-
 : has-dot? ( a n -- flag )
     hd-n cell!
     hd-a cell!
@@ -167,7 +158,6 @@ variable hd-n
     0 ;
 
 \ Copy a numeric token and force a GLSL float. -2 becomes -2.0.
-
 : norm-lit ( a n -- a' n' )
     2dup has-dot? if
         litbuf swap dup litn cell! move
@@ -182,12 +172,10 @@ variable hd-n
     litbuf litn @ 2 + ;
 
 \ True when the whole token is a number. The float is discarded.
-
 : numeric? ( a n -- flag )
     >float dup if fdrop then ;
 
 \ Compile a literal push. The text is interned now so the pool reset cannot move it.
-
 : compile-lit ( a n -- )
     intern
     haiku-bad if drop2 exit then
@@ -196,7 +184,6 @@ variable hd-n
     h, ;
 
 \ Compile a call. Kind 0 is a primitive and kind 1 is a user word.
-
 : compile-call ( kind data -- )
     swap 0= if
         1 h,
@@ -207,7 +194,6 @@ variable hd-n
     then ;
 
 \ ---- prologue and colour ----
-
 : prefix ( -- )
     s" #version 330" g, nl
     s" in vec2 fragTexCoord;" g, nl
@@ -227,7 +213,6 @@ variable hd-n
     s" for(int i=0;i<16;++i){memory[i]=memory_val[i];}" g, nl ;
 
 \ First four model values become finalColor. Missing alpha is 1.
-
 : emit-rgba ( -- )
     s" finalColor = clamp(vec4(" g,
     4 0 ?do
@@ -243,7 +228,6 @@ variable hd-n
     s" }" g, nl ;
 
 \ ---- if / else / then ----
-
 16 constant cmax
 
 64 constant snapcells
@@ -328,12 +312,10 @@ variable cp-d
     fxBbuf fxBlen @ + swap dup fxBlen +cell move ;
 
 \ True when two model values are the same text.
-
 : pair= ( a1 n1 a2 n2 -- flag )
     compare 0= ;
 
 \ Insert text at a shader offset. The tail moves up so earlier bytes stay put.
-
 : insert-at ( a n off -- )
     haiku-bad if drop3 exit then
     over 0= if drop3 exit then
@@ -352,7 +334,6 @@ variable cp-d
     ins-n @ shlen +cell ;
 
 \ Where the two branches disagree, declare a temp before the if.
-
 : reconcile ( otherbase ovsp -- )
     vsp @ <> if
         drop2
@@ -431,7 +412,6 @@ variable cp-d
 
 \ ---- bytecode runner ----
 \ One loop owns the ip. A user call pushes a return ip; it does not reenter.
-
 : hrun ( ip -- )
     hip cell!
     0 hrsp cell!
@@ -467,12 +447,10 @@ variable cp-d
     again ;
 
 \ Run a found word now. Kind 0 calls the primitive and returns here.
-
 : exec-found ( kind data -- )
     swap 0= if call-xt else hrun then ;
 
 \ ---- tokens ----
-
 : ws? ( c -- flag )
     dup bl =
     over 9 = or
@@ -487,7 +465,6 @@ variable cp-d
     again ;
 
 \ Next cleaned token. Failure is ( 0 0 0 ).
-
 : next-tok ( -- a n flag )
     skip-ws
     hpos @ clen @ >= if 0 0 0 exit then
@@ -566,7 +543,6 @@ variable pn
 
 \ ---- haiku primitives ----
 \ These are ordinary Forth words. The table publishes them under haiku names.
-
 : haiku-dup ( -- )
     vpop sa pair!
     sa pair@ vpush
@@ -799,7 +775,6 @@ create zw4 16 allot
     head s" (" g, zw4 pair@ g, s"  * " g, zw1 pair@ g, s"  + " g, zw3 pair@ g, s"  * " g, zw2 pair@ g, s" )" g, tail ;
 
 \ Register one primitive under a haiku name.
-
 : prim ( xt a n -- )
     pn cell!
     pa cell!
@@ -808,7 +783,6 @@ create zw4 16 allot
     hadd ;
 
 \ Fill the primitive table once, in the running image. ['] stays valid there.
-
 : install-prims ( -- )
     0 hcount cell!
     ['] haiku-dup s" dup" prim
@@ -876,7 +850,6 @@ create zw4 16 allot
     hcount @ hprims cell! ;
 
 \ Forget user words and start a shader. Primitives stay.
-
 : prepare ( -- )
     hprims @ 0= if install-prims then
     haiku-bad if exit then
@@ -887,7 +860,6 @@ create zw4 16 allot
     glsl-reset ;
 
 \ Compile one haiku. The shader is left in shader@ and haiku-bad is set on failure.
-
 : compile-haiku ( a n -- )
     0 to haiku-bad
     strip
@@ -903,7 +875,6 @@ create zw4 16 allot
     emit-rgba ;
 
 \ Print the current shader.
-
 : .shader ( -- )
     shader@ type ;
 

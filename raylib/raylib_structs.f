@@ -6,8 +6,6 @@
 \ Type names are /Type (the byte size) so they do not hide example
 \ buffers named music, font, mesh, model, image, texture, ray, ...
 \ Short vector fields are Vector2.x etc. so they do not hide x/y/z/w.
-
-
 struct /Color
 	c_char			Color.r
 	c_char			Color.g

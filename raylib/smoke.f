@@ -2,7 +2,6 @@
 \ Integer, float, and aggregate calls run without opening a window.
 
 \ Fail the session when two cells differ.
-
 : expect ( got want -- )
     2dup <> if
         s" expected " type . s" got " type . cr
@@ -11,7 +10,6 @@
     2drop ;
 
 \ Packed struct sizes must match the SysV layouts the wrappers copy.
-
 : smoke-sizes ( -- )
     /Vector3 12 expect
     /Rectangle 16 expect
@@ -22,7 +20,6 @@
     /Mesh 120 expect ;
 
 \ Integer and pointer calls, including the sign-extended color result.
-
 : smoke-ints ( -- )
     42 SetRandomSeed
     1 10 GetRandomValue dup 1 < over 10 > or if
@@ -35,7 +32,6 @@
     255 0 0 255 RGBA ColorToInt $ffffffff and $ff0000ff expect ;
 
 \ Fade scales the alpha byte. Half of 255 rounds either way.
-
 : smoke-fade ( -- )
     255 0 0 255 RGBA 0.5e Fade 24 rshift $ff and
     dup 127 = over 128 = or if drop exit then
@@ -43,7 +39,6 @@
     s" smoke failed" cli-fail ;
 
 \ Overlapping rectangles, their intersection, and a point test.
-
 create smoke-a 16 allot
 
 create smoke-b 16 allot
@@ -71,7 +66,6 @@ create smoke-p 8 allot
     smoke-p smoke-a CheckCollisionPointRec 0 expect ;
 
 \ Run every headless check. WaitTime takes a double and returns nothing.
-
 : smoke ( -- )
     smoke-sizes
     smoke-ints

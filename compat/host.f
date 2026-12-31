@@ -3,7 +3,6 @@
 \ Haiku language words live in a side wordlist so they do not replace Firth.
 
 \ Store a cell without reading below the stored pair.
-
 def !x ( n a -- )
     rcx rax mov,
     rax -8 [rbp] mov,
@@ -14,116 +13,94 @@ def !x ( n a -- )
     ret,
 
 \ Zero n bytes. A non-positive count clears nothing.
-
 : erase ( a n -- )
     dup 0> 0= if 2drop exit then
     0 do dup i + 0 swap c! loop drop ;
 
 \ True when the unsigned cell below is smaller.
-
 : u< ( u1 u2 -- flag )
     2dup xor 0< if nip 0< else < then ;
 
 \ True when the unsigned cell below is larger.
-
 : u> ( u1 u2 -- flag )
     swap u< ;
 
 \ Do nothing.
-
 : noop ( -- ) ;
 
 \ Advance the data frontier to the next cell boundary.
-
 : align ( -- )
     here 7 + -8 and here - allot ;
 
 \ Write bytes to a file descriptor. The count is the Linux result.
-
 : write ( fd a n -- n )
     sys_write, ;
 
 \ Store a cell pair. x2 lands at a and x1 at the next cell.
-
 : 2! ( x1 x2 a -- )
     swap over !x cell+ !x ;
 
 \ Fetch a cell pair stored by 2!.
-
 : 2@ ( a -- x1 x2 )
     dup cell+ @ swap @ ;
 
 \ Name a cell pair in the data segment.
-
 : 2variable ( "name" -- )
     ['] create call-xt
     0 , 0 , ; immediate
 
 \ Copy text and append a NUL.
-
 : zplace ( a n dest -- )
     2dup + >r swap move 0 r> c! ;
 
 \ Open for reading.
-
 : r/o ( -- fam ) 0 ;
 
 \ Open for writing.
-
 : w/o ( -- fam ) 1 ;
 
 \ Open for reading and writing.
-
 : r/w ( -- fam ) 2 ;
 
 \ Open a counted path. A zero ior is success.
-
 : open-file ( a n fam -- fd ior )
     >r >path r> 0 sys_open,
     dup 0< if drop 0 -1 else 0 then ;
 
 \ Close a descriptor opened by open-file.
-
 create stat-buf 144 allot
 
 \ Return the file length as a double and an ior.
-
 : file-size ( fd -- lo hi ior )
     stat-buf sys_fstat,
     dup 0< if drop 0 0 -1 else drop stat-buf 48 + @ 0 0 then ;
 
 \ Read into a buffer. u2 is the byte count actually read.
-
 : read-file ( a u fd -- u2 ior )
     -rot sys_read,
     dup 0< if drop 0 -1 else 0 then ;
 
 \ Close a descriptor. A zero ior is success.
-
 : close-file ( fd -- ior )
     sys_close, 0< if -1 else 0 then ;
 
 \ Catch frames remember the data stack and the return address of catch.
-
 >DATA @d constant catch-sp-off
 
 0 ,
 
 \ Saved return-stack pointers for nested catch frames.
-
 >DATA @d constant catch-rsp-off
 
 32 cells allot
 
 \ Saved data-stack pointers for nested catch frames.
-
 >DATA @d constant catch-rbp-off
 
 32 cells allot
 
 \ Run xt. Return 0, or the nonzero code passed to throw.
 \ The stack under xt is restored when throw unwinds.
-
 def catch ( xt -- 0|code )
     r8 rax mov,
     rcx catch-sp-off #mov,
@@ -163,15 +140,12 @@ def catch ( xt -- 0|code )
     ret,
 
 \ Text of the latest abort" or ?err message.
-
 create errmsg 256 allot
 
 \ Length of the text in errmsg, excluding the NUL.
-
 0 value errmsg-n
 
 \ Remember a diagnostic. Longer text is truncated to 255 bytes.
-
 : errmsg! ( a n -- )
     dup 255 > if drop 255 then
     dup to errmsg-n
@@ -179,7 +153,6 @@ create errmsg 256 allot
     0 errmsg errmsg-n + c! ;
 
 \ Address and length of the latest diagnostic.
-
 : @errmsg ( -- a n )
     errmsg errmsg-n ;
 
@@ -191,7 +164,6 @@ create errmsg 256 allot
     1 sys_exit, ;
 
 \ Unwind to the newest catch when n is nonzero. Zero is discarded.
-
 def throw ( n -- )
     rax rax test,
     5 #jz, patch
@@ -224,16 +196,13 @@ def throw ( n -- )
     ret,
 
 \ Throw -2 with a message when the flag is true.
-
 : ?err ( flag a n -- )
     rot if errmsg! -2 throw else 2drop then ;
 
 \ Branch reference saved while abort" compiles its message.
-
 variable abort-ref
 
 \ Throw -2 with the following message when the flag is true.
-
 : abort" ( flag "msg" -- )
     ['] if call-xt
     abort-ref !x
@@ -246,102 +215,80 @@ variable abort-ref
     0 abort-ref !x ; immediate
 
 \ libc heap and clock, then the library selection returns to raylib.
-
 library libc libc.dll libc.so.6
 
 \ Allocate raw bytes. A null result is failure.
-
 function: malloc ( n -- a )
 
 \ Release one malloc block. The Forth name is captured before ANS free.
-
 function: free ( a -- )
 
 \ Read a monotonic clock into a timespec.
-
 function: clock_gettime ( n a -- n )
 
 \ Wall-clock timeval. The second argument is a timezone pointer.
-
 function: gettimeofday ( a a -- n )
 
 \ Break a timeval into local calendar fields.
-
 function: localtime ( a -- a )
 
 \ Allocate u bytes. A zero ior returns the address.
-
 : allocate ( u -- a ior )
     malloc dup 0= if -1 else 0 then ;
 
 \ Call the libc free captured before the ANS name below.
-
 : (free) ( a -- )
     free ;
 
 \ Release an address from allocate. The ior is zero.
 \ A planted zero keeps the void return from reading past an empty stack.
-
 : free ( a -- ior )
     0 swap (free) ;
 
 \ Monotonic milliseconds, used as a host deadline.
-
 create timespec 16 allot
 
 \ Milliseconds since an arbitrary monotonic origin.
-
 : counter ( -- ms )
     1 timespec clock_gettime drop
     timespec @ 1000 * timespec 8 + @ 1000000 / + ;
 
 \ Call xt and return to the caller. Core execute tail-jumps.
-
 : execute ( xt -- )
     call-xt ;
 
 \ Side wordlists. Zero is the Firth dictionary.
-
 0 value current-wid
 
 \ Highest id handed out by wordlist.
-
 0 value wid-seq
 
 \ Entries recorded while a side wordlist was current.
-
 create w-ent 256 cells allot
 
 \ Name lengths. The dictionary length is cleared so Firth lookup skips them.
-
 create w-len 256 cells allot
 
 \ Wordlist id of each side entry.
-
 create w-wid 256 cells allot
 
 \ How many side entries are recorded.
-
 0 value w-n
 
 \ Create an empty wordlist id.
-
 : wordlist ( -- wid )
     wid-seq 1+ dup to wid-seq ;
 
 \ Return the wordlist that receives new definitions.
-
 : get-current ( -- wid )
     current-wid ;
 
 \ Select the wordlist that receives new definitions.
-
 : set-current ( wid -- )
     to current-wid ;
 
 \ Execution token relative to the image being written.
 \ Outside a rebuild the token is already relative to this image.
-
 : rebase-xt ( xt -- xt' )
     BUILD-CODE @d 0= if exit then
     dup 0< if build-offset + else build-offset - then ;
@@ -349,14 +296,12 @@ create w-wid 256 cells allot
 \ Dictionary entry address in the image being written.
 \ The saved dictionary begins with a 24-byte sentinel, ahead of the
 \ first entry compiled during the rebuild.
-
 : image-entry ( entry -- entry' )
     BUILD-DICT @d dup 0= if drop exit then
     - 24 + dict-va + ;
 
 \ Remember the newest dictionary entry in the current side wordlist.
 \ A zero length hides it from Firth lookup without moving the name.
-
 : note-wid ( -- )
     current-wid 0= if exit then
     w-n 256 >= if s" haiku wordlist is full" cli-fail then
@@ -368,11 +313,9 @@ create w-wid 256 cells allot
     w-n 1+ to w-n ;
 
 \ Wordlist id under test. A loop index also lives on the return stack.
-
 0 value search-wid
 
 \ Search one side wordlist. A hit leaves the xt and a nonzero flag.
-
 : search-wordlist ( a n wid -- 0 | xt 1 )
     to search-wid
     w-n 0 ?do
@@ -392,27 +335,22 @@ create w-wid 256 cells allot
     2drop 0 ;
 
 \ Execution token of Firth's colon, captured before the wrapper below.
-
 : forth-colon ( -- xt )
     ['] : ;
 
 \ Define a word. Side-wordlist names stay out of Firth lookup.
-
 : :
     forth-colon call-xt
     note-wid ; immediate
 
 \ Kinds of locals in the definition being compiled. 1 means uninitialized.
-
 create local-kind 16 cells allot
 
 \ True after the bar in a local list.
-
 0 value local-bar
 
 \ Compile SwiftForth locals. The rightmost initialized name receives the top cell.
 \ Names after the bar are set to zero and do not pop the data stack.
-
 : {: ( "name ... | name ... :}" -- )
     $e9 ,c
     'c 'code + to local-hole
@@ -450,46 +388,36 @@ create local-kind 16 cells allot
     0 to local-hole ; immediate
 
 \ Start a SwiftForth package. The name is consumed and definitions stay visible.
-
 : package ( "name" -- )
     token 2drop ; immediate
 
 \ Following definitions stay in the same dictionary.
-
 : public ( -- ) ; immediate
 
 \ Following definitions stay in the same dictionary.
-
 : private ( -- ) ; immediate
 
 \ End a package marker. Visibility does not change.
-
 : end-package ( -- ) ; immediate
 
 \ Defer slots, as data offsets so a moved image still finds them.
-
 create defer-xts 32 cells allot
 
 \ Data offsets of the cells those words call through.
-
 create defer-offs 32 cells allot
 
 \ How many defer words exist.
-
 0 value defer-n
 
 \ Call the xt stored at a data offset. A zero xt is a no-op.
-
 : (defer) ( off -- )
     @d dup if call-xt else drop then ;
 
 \ Store an xt into a defer slot.
-
 : store-off ( xt off -- )
     swap rebase-xt swap !d ;
 
 \ Find the data offset of a defer word. Zero means it is not a defer.
-
 : find-off ( xt -- off )
     rebase-xt
     defer-n 0 ?do
@@ -500,7 +428,6 @@ create defer-offs 32 cells allot
     drop 0 ;
 
 \ Remember a defer word and the offset its body loads.
-
 : remember-defer ( xt off -- )
     defer-n 32 >= if 2drop s" defer table is full" cli-fail then
     defer-offs defer-n cells + !x
@@ -508,12 +435,10 @@ create defer-offs 32 cells allot
     defer-n 1+ to defer-n ;
 
 \ Execution token of the defer runner.
-
 : defer-runner ( -- xt )
     ['] (defer) ;
 
 \ Name a word that calls whatever xt was stored with is.
-
 : defer ( "name" -- )
     scratch>
     >DATA @d >r
@@ -526,7 +451,6 @@ create defer-offs 32 cells allot
     >scratch ; immediate
 
 \ Compile a store of the top xt into a defer word.
-
 : is ( "name" -- )
     token name>xt
     dup 0= if s" is: unknown word" cli-fail then
@@ -536,20 +460,17 @@ create defer-offs 32 cells allot
     ['] store-off compile, drop ; immediate
 
 \ Saved parameter pointer for the C callback currently running.
-
 >DATA @d constant cb-frame-off
 
 variable cb-frame
 
 \ Private data stack for a C callback. The adapter is not reentrant.
-
 >DATA @d constant cb-stack-off
 
 create cb-stack 4096 allot
 
 \ Enter a Forth word from a C call.
 \ The stub left the org-relative xt in r11. Callee-saved registers are restored.
-
 def runcb
     rbx push,
     rbp push,
@@ -592,37 +513,29 @@ def runcb
     ret,
 
 \ First C argument of the active callback.
-
 : _param_0 ( -- x ) cb-frame @ @ ;
 
 \ Second C argument of the active callback.
-
 : _param_1 ( -- x ) cb-frame @ cell+ @ ;
 
 \ Third C argument of the active callback.
-
 : _param_2 ( -- x ) cb-frame @ 2 cells + @ ;
 
 \ Fourth C argument of the active callback.
-
 : _param_3 ( -- x ) cb-frame @ 3 cells + @ ;
 
 \ Fifth C argument of the active callback.
-
 : _param_4 ( -- x ) cb-frame @ 4 cells + @ ;
 
 \ Sixth C argument of the active callback.
-
 : _param_5 ( -- x ) cb-frame @ 5 cells + @ ;
 
 \ Add a code offset to the running image base.
-
 : add-off ( base off -- addr )
     + ;
 
 \ Emit the mov-immediate and jump that C will call.
 \ The result is the raw code cursor. callback: rebases it.
-
 : plant-stub ( xt -- off )
     'c >r
     $49 ,c $bb ,c
@@ -638,7 +551,6 @@ def runcb
 
 \ Build a C entry that calls a Forth word and name the word that pushes it.
 \ Usage: callback: forth-word c-name
-
 : callback: ( "forth-word" "c-name" -- )
     token name>xt
     dup 0= if s" missing callback word" cli-fail then
@@ -652,12 +564,10 @@ def runcb
     >scratch ; immediate
 
 \ Size of one address cell.
-
 : cell ( -- n )
     8 ;
 
 \ Compile text through the next quote, then type it.
-
 : ." ( "ccc<quote>" -- )
     ['] s" call-xt
     ['] type compile, drop ; immediate

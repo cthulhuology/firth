@@ -1032,9 +1032,16 @@ Editor commands start with `:` in source normal mode:
 | `:where name` | Index exact source references and select the first occurrence. |
 | `:next`, `:prev`, `n`, `N` | Move forward/backward through indexed references, wrapping at either end. |
 | `:calls name`, `:callers name` | Cache actual direct calls/tail calls out of or into a definition. |
-| `:b name`, `:bc name`, `:clear` | Set/clear the runtime's one-shot breakpoints. |
-| `:data offset` | Inspect data at a decimal byte offset from `'DATA @d`. |
-| `:watch offset length`, `:unwatch slot` | Add/remove a data-change watch; slots start at zero. |
+| `:b name`, `:bc name`, `:clear` | Enable/clear source breakpoint markers and native one-shot traps. |
+| `:data name`, `:target name` | Jump to a named allocation in memory without executing its getter. |
+| `:data offset`, `:map address` | Inspect allocated data by decimal offset or absolute native address. |
+| `:data-words [filter]`, `:data-source [name]` | Browse the data dictionary or open an allocation's source declaration. |
+| `:volatile name`, `data-volatile` | Mark a named allocation volatile, or mark the latest data entry in postfix declaration style. |
+| `:follow`, `:back` | Follow the selected data cell's native pointer, or return to the previous viewport. |
+| `:graph [name]`, `:graph-back`, `:graph-fit`, `:graph-refresh`, `:text` | Explore call/data edges, refresh their snapshot, or return to source. |
+| `:watch name [length]`, `:unwatch name` | Watch an allocation (or prefix), open its memory, or clear overlapping watches. |
+| `:watch offset length`, `:unwatch slot` | Add/remove a numeric data-range watch; slots start at zero. |
+| `:watch-toggle slot`, `:watch-mode slot mode` | Enable/disable a watch; mode 1=change, 2=read, 4=write, 6=read/write. |
 | `:history`, `:replay first [last]` | List command IDs or reexecute an inclusive original history range. |
 | `:history-write path`, `:log-write path` | Export replayable commands or the complete transcript. |
 
@@ -1054,7 +1061,8 @@ highlighted, and the status line reports its occurrence number and total. Use
 `n`/`N` in source normal mode, `:next`/`:prev`, or `where-next`/`where-prev` in the
 REPL to traverse the matches. Rerun `where name` to include subsequently compiled
 source. Edits invalidate cached offsets; navigation refuses stale offsets and
-protects unsaved text. Starting `/pattern` returns `n`/`N` to substring search.
+protects unsaved text. Starting `/pattern` returns `n`/`N` to substring search. Entering `/` followed by Enter
+reuses the previous pattern and advances to its next match, wrapping at the end.
 `N goto-line` is also available from the REPL. Invalid line numbers leave the
 cursor unchanged. Outside the window, `locate` and `where` keep their original
 terminal behavior.
@@ -1069,23 +1077,268 @@ definition in that same complete source buffer. `:eval` emits new definitions,
 so normal Firth shadowing and scratch/blank-line semantics apply. `run` also feeds selected files through the
 editor's native reader and returns to the window at EOF.
 
-F9 toggles the selected definition's breakpoint. F5 continues, F10 executes one
-native instruction, and F6 abandons the interrupted command. Breakpoints remain
-one-shot, as in the terminal debugger. A stopped definition is selected
-in source automatically unless doing so would discard dirty edits. Call maps
-use the bounded native instruction decoder, not source spelling. Indirect calls
-through execution tokens and computed addresses are not inferred.
+The source gutter displays `*` for an enabled breakpoint and `o` for a disabled
+or consumed breakpoint. Left-click the gutter to add or toggle a breakpoint;
+right-click to remove its marker and trap. F9 applies the same toggle to the
+cursor's containing definition. The breakpoint/watch sidebar provides the same
+on/off and clear controls. Markers follow document identity and revision rather
+than stale byte offsets, and recompiling the same definition retargets its marker
+to the new native code. The native compiler retains definition locations, not
+instruction-to-line mappings: a click in a definition's body sets the breakpoint
+at its definition line and first instruction. Changed definition headers must be
+compiled before they can resolve. Breakpoints stop once per enable; a hit keeps
+its disabled marker for easy re-enabling. Terminal `break`/`unbreak` operations
+are reflected in the UI. F5 continues, F10 executes one native instruction, and
+F6 abandons the interrupted command. A stopped definition is selected in source
+automatically unless doing so would discard dirty edits.
 
-The memory view marks each byte `V` when it belongs to a registered `volatile`
-range, and `.` otherwise. Offsets and reads are bounded by allocated Firth data.
-There are sixteen change watches, each covering at most 256 bytes of this space.
-Use `address length ed-watch drop` from the REPL for an explicit address. To run a
-word under watches, use `['] word watch-run`. The monitor single-steps actual
-instructions and stops after a watched value changes; it detects changes rather
-than read access or a write of identical bytes. F5 resumes monitoring, and F10
-steps once without automatically running further. `ed-watch-budget !` controls
-the instruction budget between visible stops (default 100000). This software
-mode is deliberately slower than ordinary execution.
+At a visible breakpoint, watch stop, or manual instruction step, the source
+workspace splits into source and a SEE pane for the current native definition.
+They sit side by side when the source workspace is wide enough; compact windows
+stack them inside that workspace, leaving the transcript and REPL available. The
+SEE pane uses the same bounded native decoder and instruction text as terminal
+`see`, caches the complete definition rather than its first sixteen instructions,
+and highlights the saved RIP with an amber row and `>` marker. RIP denotes the
+next instruction to execute. F10 follows it into callees and back into callers;
+F5 restores the ordinary source viewport when execution resumes. Wheel scrolling
+inside SEE reviews instructions; Shift-wheel reveals long operands horizontally.
+The next step brings the current instruction back into view. Compact panes
+collapse unused byte-column padding so mnemonics and call targets stay readable. Non-Firth addresses
+are not dereferenced speculatively. Quiet timer-service frames do not open the
+split until the pause becomes an interactive stop.
+
+Source selection follows the executing code version even when a later definition
+shadows its name. The source pane independently highlights the active source word with an amber
+span and `>` gutter marker. For a direct native call or tail call, matching token
+and instruction occurrence counts identifies the corresponding source call,
+including repeated words while ignoring strings, comments, and common parsed
+operands such as `[']`. Otherwise the definition name is highlighted. This is a
+conservative source correlation, not a complete compiler instruction-to-token
+map: inline primitives, macro expansion, and assembly bodies fall back to their
+containing definition. Source bytes are validated against retained text before
+using offsets in an edited document. Existing unsaved source is retained; edits
+invalidate the highlight until the next stop/update, and navigation to another
+buffer is avoided if that would discard changes. Execution highlights remain
+separate from search/reference highlights and the editing cursor.
+
+Use the SOURCE / GRAPH tabs or F4 to switch representations of a selected word
+in the source workspace. `:graph name` opens an object; `:graph` toggles the
+current definition. The transcript and REPL remain available. Graph mode is a
+persistent, scrollable two-dimensional workspace of definition and allocation
+objects. Newly opened objects are placed in free space around their origin;
+existing objects retain their positions. Initial FIT shows the entire opened
+graph. Click an overview object to center it in the viewport at readable size.
+
+Words and named data allocations have a `[+] Docs` disclosure below their
+titles when a contiguous comment block precedes their definition. Click it
+to expand or collapse that documentation independently of the node's branch
+control. Comment markers are stripped, long lines wrap, and the source or
+memory rows move below the expanded block with their click targets. Docs start
+collapsed; their state survives navigation, branch collapse, and graph refresh.
+Historical definitions keep their own preceding comments.
+
+Word objects contain their complete retained definition, including native
+assembly definitions, preserving newlines and tabs and wrapping long physical
+lines at sixty cells. Underlined source tokens are live navigation links:
+click a word to open and connect its exact definition, or a data word to open
+its named allocation. The destination node is centered horizontally and
+vertically in the graph viewport. Following a link expands the destination's immediate
+references without replacing the workspace. Blue arrows connect definitions;
+green arrows connect data regions. Click an arrow to walk to its destination.
+Recursive references are visible loops. Repeated references reuse an existing
+object; data getters and interior pointers map to the containing allocation
+rather than creating duplicate getter cards. Selecting an unrelated word from
+`:graph name` does not invent a call edge.
+
+Drag blank space or use the middle mouse button to pan in both dimensions.
+Wheel pans vertically; Shift-wheel pans horizontally. Ctrl-wheel zooms around
+the pointer. Arrow keys or h/j/k/l also pan; +/- zoom, f fits, b goes Back, and
+0 centers the selection. The colon prompt remains available in canvas mode. Drag a node's title to move it freely while keeping its edges
+attached; `[+]` expands its relationships and `[-]` collapses them. Collapse hides
+nodes reached only through that branch, while shared nodes and independently
+opened objects remain visible. Re-expansion restores the same nodes and positions,
+and refresh preserves collapsed states. FIT or `:graph-fit`
+shows all opened objects. BACK or `:graph-back` retraces selections without
+removing objects. SOURCE or `:text` opens the selected object's source, including
+the actual retained version of a shadowed definition. Right-click an object
+also opens its source. REFRESH or `:graph-refresh` updates relationships and
+metadata while preserving object positions and the camera.
+
+Allocation objects show the region name, complete extent, numeric DATA address,
+persistence, and a live sixteen-byte hex/ASCII view. Their `<` and `>` controls
+page through the entire allocation. MEMORY opens the current page in the data
+sidebar; WATCH toggles a watch over the named allocation. Click a pointer cell
+to connect and explore its target as another allocation object. Pointer arrows
+also inspect the first four complete cells of each allocation on expansion.
+They are snapshots refreshed on request; computed addresses and other cells
+are not inferred. Data-field recognition validates native create/value stubs
+without executing them, including stubs with active breakpoint patches.
+
+References include inline words and quoted execution tokens, excluding comments,
+string contents, character operands, and local identifiers. They resolve to the
+dictionary version visible at that retained source position, including recursive
+and older shadowed definitions. Native literal data addresses are included;
+words without retained source fall back to decoded native calls. The graph
+represents compiled definitions, not unsaved edits or predicted dynamic calls.
+The opened workspace is bounded at 512 objects, 2048 edges, and 8192 source
+hyperlinks and reports truncation rather than overrunning its buffers.
+
+Memory rows show a bounded allocation name plus decimal offset in the address
+column, followed by the hexadecimal cell, volatility marker, and eight ASCII
+bytes (a dot for each nonprintable byte). Long names are shortened in the row;
+the selected-cell footer retains the full name, offset, extent, and numeric
+DATA-relative address. Right-click a pointer cell or use PTR to follow it.
+
+The editor maintains a separate data dictionary for `create`, `variable`, and
+`value` allocations. Each record stores the named code entry, data-relative start,
+byte extent, flags, and kind. It is sorted by data address, with independent name
+lookup: a colon word shadowing a data name does not hide that allocation. Native
+create/value stubs are validated without executing arbitrary words. The index
+refreshes after new definitions, data growth, debugger dictionary rewind, or
+volatile-registry changes; it is itself volatile and is reconstructed after save
+or rebuild. Its flag bits are 1 for a declared extent and 2 for volatile overlap,
+independent of the code dictionary's immediate flag.
+
+Cells and literal allocation declarations such as `create shell-cmd 1024 allot`
+have declared extents. For nonliteral layouts, the next distinct indexed data
+start or current data frontier supplies an inferred span, displayed with `~`.
+This is an inspection index rather than a replacement allocator: it does not
+instrument every arbitrary allocator expression or map foreign heap allocations.
+Known extents leave unnamed gaps unassigned rather than attributing all subsequent
+memory to the nearest preceding name. Same-address aliases retain their names.
+
+`:data shell-cmd` opens the allocation directly. `:watch shell-cmd` watches its
+whole 1024-byte extent and opens it in memory; an optional length restricts the
+watch to a prefix, and cannot extend beyond that indexed allocation.
+`:unwatch shell-cmd` removes overlapping watches. Numeric offset/length and slot
+commands remain supported. The sidebar watch list displays allocation names,
+lengths, access counters, and enabled state.
+
+The memory browser labels every displayed cell with its allocation name and
+relative offset. `V` means all shown bytes are volatile, `v` means mixed volatility,
+and `.` means saved data; the selected cell also shows one marker per byte below
+its full allocation name and size. Common zero-extended cell values omit four
+leading zero hex digits so region names fit in a compact sidebar; full 64-bit
+values remain intact. All reads and pointer targets are bounded by allocated
+Firth data. Click a row to select it. Its left gutter adds/toggles a cell watch,
+and right-clicking the gutter clears that watch. PTR or the row's `>` follows a
+native pointer; `<` returns to the prior viewport. Right-click a value in the row,
+a register, or the data stack to inspect its data target. Click the allocation
+label below the rows, or use `:data-source name`, to open its source declaration.
+MODE cycles a watch through change/read/write/read-write, and GRAPH opens its
+named owner's graph. Watch sidebar rows also toggle on left-click and clear on
+right-click. Disabled watches retain their ranges, modes, and counters.
+
+Use `{ ... }` to run Firth source asynchronously in a fork of the live image:
+
+```forth
+{ 1e dwell sf! s" haiku/salon" salon }
+```
+
+The child inherits the current dictionary, application data, working directory,
+and data/float stacks. The block is compiled and executed only in the child;
+its definitions and memory changes remain private. The parent immediately
+receives the child PID on its data stack and stays available for editing and
+REPL commands. In the RDNA salon, `dwell` names a single-precision data cell,
+so `sf!` assigns it.
+Braces can span input lines and appear inside definitions; strings, comments,
+and `[char]`/`[']` operands do not terminate the block. An unmatched opening
+brace continues collecting input until its closing brace arrives.
+
+Child stdout and stderr, including native library output, stream into the
+transcript. Start and exit/signal messages identify each child. `:jobs` lists
+retained statuses, and `:stop PID` sends SIGTERM to a running child's process
+group. The Firth equivalents are `jobs` and `PID job-stop`. Up to sixteen
+children can run at once; completed slots are reused. Closing the editor kills
+and reaps its remaining children. Children also terminate if their owning
+process dies. Nested blocks forward their output through their owning child,
+which waits for them before completing. This is process isolation for memory;
+file writes and other external effects still affect the shared environment.
+
+A child detaches the editor's reader, transcript hook, timer, and breakpoint
+patches. Unknown words and uncaught exceptions fail that child without resetting
+the parent's REPL; child `bye` exits the entire child process, including foreign
+worker threads. A child can select a file with `run`; source EOF then finishes
+that child instead of returning to inherited editor input. Child stdin starts
+at `/dev/null`, so background commands cannot consume the parent's input.
+
+Before forking, the editor unloads its GPU font texture and closes its window.
+After fork the parent recreates its window, restores its size, position, and
+maximization state, and uploads the retained CPU atlas. This can briefly recreate
+the visible window; documents, history, debugger state, and all application stacks
+stay live. Closing the connection before fork prevents the child from reusing
+the editor's live graphics-driver queues and DRM resources. Copying raylib alone
+is insufficient: a delayed hardware-window fork reproduced a stall in window
+initialization and a parent radeonsi abort without any RDNA/HSA compute involved.
+
+Graphical children receive a private raylib/GLFW instance, copied into a Linux
+memory file and loaded with local binding preference. Existing raylib FFI caches
+are recognized by their validated lazy-binding prologue and source metadata,
+then rebound in the child. This permits a child to open and close its own window
+without closing or using the parent's window. System graphics drivers remain
+in the original loader namespace. Hardware presentation remains enabled by
+default. For diagnosis, `1 ed-fork-software !` in the parent enables a child-only
+`LIBGL_ALWAYS_SOFTWARE=1` override; `0 ed-fork-software !` restores the default.
+The override affects presentation, not native RDNA/HSA computation, and leaves
+the parent's environment unchanged. Other foreign resources, such as an already
+initialized HSA queue or application-owned sockets, are inherited OS/library
+state and may require application-specific reinitialization; fork does not
+recreate them. GPU salon execution still requires its usual RDNA/HSA runtime.
+
+Shell commands entered with `$ command` send both standard output and standard
+error to the transcript and leave the shell wait status on the data stack, as
+in the terminal REPL. Captured output also appears in transcript exports.
+
+Use `:log-clear` or Ctrl-L to clear the displayed transcript. New output begins
+in the cleared view; resizing and scrolling retain that boundary. Command IDs,
+Up/Down recall, and replay remain available, and `:log-write path` still exports
+the complete session archive, including output from before the display clear.
+
+The watchpoint sidebar is a live monitor list, sampled on every GUI frame.
+Each entry shows its current value: ranges up to one cell display a decimal
+integer, and larger ranges show their byte count. Every entry also has an
+up-to-eight-byte raw hex/ASCII preview, with an ellipsis for longer regions.
+Values keep refreshing while entering commands, editing, or viewing other data,
+including for disabled watches. Monitoring a variable such as `ed-frames`
+therefore shows its changing contents directly in the watch list. Sampling the
+view leaves detection snapshots, hit state, and traced read/write counts intact;
+those counts describe monitored program accesses, not the inspector's reads.
+
+WORDS or `:data-words [filter]` opens the named allocation browser, showing names,
+start offsets, declared/inferred sizes, and volatile flags. Left-click an entry
+to inspect its memory; right-click to open its declaration. The wheel scrolls the
+filtered list, and MEMORY returns to cell view. Filtering does not replace source
+search state.
+
+`:volatile name` registers the allocation in the existing image volatile-range
+mechanism and updates its data-entry flag. The immediate word `data-volatile`
+marks the most recently declared data allocation, analogous to postfix `immediate`
+for code: `create temporary-buffer 1024 allot data-volatile`. This annotation is
+available in the editor image and its extensions; it does not make the getter's
+execution token immediate. Saved data is zeroed consistently with ordinary
+`address length volatile`, and native rebuilds recreate the annotation.
+
+There are sixteen watches; each can span any bounded allocated Firth data range.
+Snapshots up to 256 bytes remain inline; larger watches use heap snapshots that
+are freed on removal. A stop opens memory at the accessed or first changed byte,
+rather than only the start of a large allocation. Use
+`address length ed-watch drop` from the REPL for an explicit range, and
+`mode slot ed-watch-mode!` to select its access mode. `['] word watch-run` enables
+software instruction tracing for that execution. Change mode stops after bytes
+change. Read/write modes stop after a decoded instruction accesses the range,
+including a write of identical bytes. Overlapping watches have independent read
+and write counts; the memory browser shows their most recent instruction, symbol,
+and accessed data offset. Counts accumulate until the watch is removed. Byte
+string operations are tracked one actual iteration at a time. F5 resumes
+monitoring; F10 steps once. `ed-watch-budget !` controls the instruction budget
+between visible stops (default 100000). Monitoring is slower than ordinary
+execution and is explicit: ordinary unmonitored code does not update counters.
+Access tracking covers decoded explicit scalar/x87 memory operands and byte
+string instructions in native Firth code; opaque foreign/kernel accesses,
+implicit stack operands, and x87 environment save/restore operations are not
+reported. It does not use hardware memory protection or infer accesses from
+unchanged bytes. Change mode can still detect byte changes after such a call
+returns to traced native code.
 
 A guarded 100 ms SIGALRM service provides quiet inspection frames during native
 application computation, including nonterminating user loops. Any key or click
@@ -1124,8 +1377,23 @@ The full image oracle builds the editor privately, runs document, layout, wrappi
 `tests/editor.f` and
 `tests/editor-io.f`, verifies new native words and unchanged side effects with
 `tests/editor-auto.f`, checks unsaved live-definition navigation and error recovery
-with `tests/editor-locate.f`, exercises real watch/step/breakpoint and timer stops, and
+with `tests/editor-locate.f`, verifies clickable breakpoint, pointer, watch, and graph controls in
+`tests/editor-debugger.f`, checks real stopped disassembly/source correlation,
+repeated source words, dirty buffers, responsive split bounds, and preserved
+stacks with `tests/editor-execution.f` in normal and shifted images, exercises
+named data dictionaries, whole-buffer watches, volatile save sanitization, and
+byte-identical data-entry rebuilds with `tests/editor-data.f` and
+`tests/editor-data-image.f`, exercises real change/read/unchanged-write watchpoints,
+step/breakpoint and timer stops, and
+verifies live-image brace blocks, private child definitions/data, captured stdout/stderr,
+multiline parsing, child failures, nested blocks, process cleanup, and preserved
+integer/floating stacks and release/copy/restore ordering with `tests/editor-fork.f`, and
 requires byte-identical normal and shifted-address rebuilds. These checks do not
 require a display or font. The window is also exercised separately with real
 compilation, breakpoint inspection, stepping/continuation, floating-stack
 preservation, and recovery from an infinite native loop.
+With a display and the system font available, run
+`./firth-editor 's" tests/editor-fork-window.f" run'` to check delayed hardware
+window forking, parent window restoration, private application data, retained
+editor text, and all eight floating registers. This optional test closes its
+windows automatically.

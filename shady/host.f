@@ -1,6 +1,5 @@
 \ Shared host side of the Slug renderer. The canvas is 256 by 256.
 \ Glyph atlases pack curves, band headers, and descriptors into caller buffers.
-
 256 constant slug-w
 
 slug-w slug-w * constant slug-n
@@ -66,7 +65,6 @@ create slug-pixels slug-n 4 * allot
 create slug-image 24 allot
 
 \ Place the glyph box in the 256-pixel canvas with a small margin.
-
 : slug-map ( -- )
     spanx f@ spany f@ fmax 1.15e f* fside f!
     gxmin f@ gxmax f@ f+ 2e f/ fside f@ 2e f/ f- fregx0 f!
@@ -75,7 +73,6 @@ create slug-image 24 allot
     slug-w s>f fside f@ f/ fppe f! ;
 
 \ Write the current curves as six f32 values each.
-
 : fill-curves ( addr -- )
     ncurv @ 0 ?do
         curveloc i cells + @
@@ -91,13 +88,11 @@ create slug-image 24 allot
     drop ;
 
 \ Sample position matching the 256-wide kernels. y grows upward.
-
 : sample-at ( i -- ) ( F: -- sx sy )
     dup 255 and s>f 0.5e f+ fempp f@ f* fregx0 f@ f+
     8 rshift s>f 0.5e f+ fempp f@ f* fregy0b f@ fswap f- ;
 
 \ Largest absolute gap between a GPU coverage buffer and brute-coverage.
-
 : gpu-diff ( addr -- ) ( F: -- diff )
     fppe f@ ppex f!
     fppe f@ ppey f!
@@ -110,7 +105,6 @@ create slug-image 24 allot
     drop ;
 
 \ Print one coverage sample as a character.
-
 : shade-emit ( F: cov -- )
     fdup 0.75e f> if fdrop [char] @ emit exit then
     fdup 0.45e f> if fdrop [char] o emit exit then
@@ -118,7 +112,6 @@ create slug-image 24 allot
     fdrop space ;
 
 \ Coarse ASCII picture of an RGBA f32 coverage buffer.
-
 : preview-coverage ( addr -- )
     pix !
     slug-w 0 ?do
@@ -134,18 +127,15 @@ create slug-image 24 allot
     cr ;
 
 \ Print a difference and abort when it exceeds the limit.
-
 : diff-limit ( F: diff limit -- )
     fover f.
     f> s" slug coverage diverged" ?err ;
 
 \ Load one glyph and remember its curves. Band counts start at zero.
-
 : build-one ( c -- )
     char->gid slug-build ;
 
 \ Write one band header and its absolute curve offsets.
-
 : wr-band ( hdr off cnt -- )
     wr-cnt !
     wr-off !
@@ -160,7 +150,6 @@ create slug-image 24 allot
     loop ;
 
 \ Append the current glyph to the shared atlas at descriptor index idx.
-
 : append-glyph ( idx -- )
     gdi !
     curvepos @ ncurv @ 24 * + 65536 >
@@ -206,7 +195,6 @@ create slug-image 24 allot
     boffY f@ r> 16 + sf! ;
 
 \ Build a descriptor for every character in achars.
-
 : build-atlas ( -- )
     0 curvepos !
     0 bandpos !
@@ -216,7 +204,6 @@ create slug-image 24 allot
     loop ;
 
 \ Atlas index of a character. Unknown characters use index 0.
-
 : find-atlas ( c -- idx )
     natlas @ 0 ?do
         achars i + c@ over = if drop i unloop exit then
@@ -224,7 +211,6 @@ create slug-image 24 allot
     drop 0 ;
 
 \ Place a string into the cell buffer. grid-cols is the row stride.
-
 : lay-text ( a u col row -- )
     grid-cols @ * + {: a u start :}
     u 0 ?do
@@ -234,14 +220,12 @@ create slug-image 24 allot
     ;
 
 \ Remember the atlas alphabet. Index 0 is the blank cell.
-
 : set-atlas ( a u -- )
     dup 64 > s" atlas alphabet too long" ?err
     dup natlas !
     achars swap move ;
 
 \ Pack an RGBA8 image and write it with raylib.
-
 : export-rgba ( a u -- )
     slug-image 24 erase
     slug-pixels slug-image !
@@ -253,12 +237,10 @@ create slug-image 24 allot
     s" cannot export Slug image" ?err ;
 
 \ Turn one f32 channel into a byte.
-
 : f>byte ( faddr -- u )
     sf@ 255e f* fround f>s 0 max 255 min ;
 
 \ Copy an RGBA f32 buffer into slug-pixels.
-
 : read-rgba ( addr -- )
     slug-n 0 ?do
         dup i 16 * + slug-pixels i 4 * + >r
@@ -270,7 +252,6 @@ create slug-image 24 allot
     drop ;
 
 \ Report a thrown code. -2 prints the text stored by ?err.
-
 : slug-caught ( code -- )
     cr
     dup -2 = if
@@ -282,7 +263,6 @@ create slug-image 24 allot
     1 sys_exit, ;
 
 \ Run xt with the stack under it. A throw ends the process.
-
 : slug-guard ( xt -- )
     catch ?dup if slug-caught then ;
 

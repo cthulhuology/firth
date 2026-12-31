@@ -1,6 +1,5 @@
 \ One frame of the perspective crawl. Coverage is grayscale.
 \ The picture is /tmp/crawl.png. Index 0 of the atlas is a space.
-
 16 constant crawl-cols
 
 24 constant crawl-rows
@@ -40,7 +39,6 @@ fvariable crawl-kv
 fvariable crawl-ppe
 
 \ Place the opening crawl into the text plane.
-
 : lay-crawl ( -- )
     crawl-cols grid-cols !
     cell-host @ crawl-cells 4 * erase
@@ -53,7 +51,6 @@ fvariable crawl-ppe
     s" ON RDNA 35 GPU" 0 15 lay-text ;
 
 \ Scroll, perspective, and the text-plane size.
-
 : crawl-args ( -- )
     gpu-arguments >r
     gmax @ r@ 40 + l!
@@ -67,7 +64,6 @@ fvariable crawl-ppe
     crawl-rows s>f r> 72 + sf! ;
 
 \ Build the atlas at scroll 0 and write /tmp/crawl.png.
-
 : (slug-crawl) ( a u -- )
     load-font
     s"  ALONGTIMEGINYFRWSHDVCO35PU" set-atlas
@@ -106,7 +102,6 @@ fvariable crawl-ppe
     gpu-close ;
 
 \ Render one crawl frame. The path is the TrueType file.
-
 : slug-crawl ( a u -- )
     ['] (slug-crawl) slug-guard ;
 

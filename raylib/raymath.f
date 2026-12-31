@@ -1,7 +1,6 @@
 \ raymath.f -- Forth stand-ins for raymath.h used by the examples.
 \ All vector/matrix arguments are addresses of packed C floats.
 \ Vector2! / Vector3! consume dest; dest-first words dup before storing.
-
 : v2x ( v -- ) ( F: -- x )  sf@ ;
 
 : v2y ( v -- ) ( F: -- y )  4 + sf@ ;

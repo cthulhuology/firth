@@ -1,6 +1,5 @@
 \ Raylib C bindings for the Firth FFI.
 \ Each wrapper resolves libraylib.so in the current process.
-
 library raylib raylib.dll libraylib.so
 
 \ Window-related Module

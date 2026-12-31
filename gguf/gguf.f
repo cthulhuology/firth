@@ -4,7 +4,6 @@
 \ fields are plain unsigned fetches (C@/W@/L@/@). The file is mmap'd read-only
 \ and parsed by walking a cursor, so metadata strings and tensor data are
 \ zero-copy pointers into the mapping. Load ggml-types.f first.
-
 \ ---- gguf_type (KV value types) ----
 
 \ GT UINT8.

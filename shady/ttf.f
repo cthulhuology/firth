@@ -1,7 +1,6 @@
 \ TrueType reader. Simple glyphs become quadratic Beziers in font units.
 \ Composite glyphs and hinting are skipped. A composite leaves no quads.
 \ Multi-byte fields are big-endian. Table pointers address the loaded file.
-
 variable font-data
 
 font-data cell volatile
@@ -13,7 +12,6 @@ variable units-per-em
 variable num-glyphs
 
 \ 0 means short loca entries. 1 means long entries.
-
 variable loca-format
 
 variable num-hmetrics
@@ -25,21 +23,17 @@ variable glyf-off
 variable hmtx-off
 
 \ Format-4 cmap subtable, or 0 when the font has none.
-
 variable cmap4
 
 \ Read a big-endian unsigned 16-bit field.
-
 : be16 ( a -- u )
     dup c@ 8 lshift swap 1+ c@ or ;
 
 \ Read a big-endian unsigned 32-bit field.
-
 : be32 ( a -- u )
     dup be16 16 lshift swap 2 + be16 or ;
 
 \ Read a big-endian signed 16-bit field.
-
 : s16@ ( a -- n )
     be16 dup 32767 > if 65536 - then ;
 
@@ -116,22 +110,18 @@ variable deltabase
 variable robase
 
 \ Read one byte and advance the glyph cursor.
-
 : g8 ( -- u )
     gp @ c@ 1 gp +! ;
 
 \ Read an unsigned 16-bit glyph field.
-
 : g16 ( -- u )
     gp @ be16 2 gp +! ;
 
 \ Read a signed 16-bit glyph field.
-
 : g16s ( -- n )
     gp @ s16@ 2 gp +! ;
 
 \ Pack four characters as a big-endian table tag.
-
 : str>tag ( a u -- n )
     drop
     dup c@ 8 lshift over 1+ c@ or 8 lshift
@@ -139,7 +129,6 @@ variable robase
     swap 3 + c@ or ;
 
 \ Find a table by tag. Success leaves offset, length, and true.
-
 : find-table ( tag -- off len true | false )
     want-tag !
     font-data @ 4 + be16 0 ?do
@@ -153,13 +142,11 @@ variable robase
     0 ;
 
 \ Absolute address of a required table.
-
 : table-abs ( a u -- abs )
     str>tag find-table 0= s" missing TTF table" ?err
     drop font-data @ + ;
 
 \ Remember the first format-4 cmap subtable.
-
 : parse-cmap ( base -- )
     0 cmap4 !
     dup 2 + be16 0 ?do
@@ -173,7 +160,6 @@ variable robase
     drop ;
 
 \ Map a Unicode code point through cmap format 4. Missing maps return 0.
-
 : char->gid ( c -- gid )
     cmap4 @ dup 0= if 2drop 0 exit then
     subb !
@@ -203,12 +189,10 @@ variable robase
     then ;
 
 \ Advance width for a glyph. Glyphs past the long metrics repeat the last one.
-
 : advance-width ( gid -- aw )
     num-hmetrics @ 1- min 4 * hmtx-off @ + be16 ;
 
 \ Byte offset of glyph i within glyf.
-
 : loca@ ( i -- off )
     loca-format @ 0= if
         2* loca-off @ + be16 2*
@@ -217,12 +201,10 @@ variable robase
     then ;
 
 \ Address of the next quad record.
-
 : qaddr ( -- a )
     nquads @ 6 * cells quads + ;
 
 \ Store one quadratic as x1 y1 x2 y2 x3 y3.
-
 : quad! ( x1 y1 x2 y2 x3 y3 -- )
     nquads @ maxquads >= s" too many quads" ?err
     qaddr >r
@@ -236,7 +218,6 @@ variable robase
     1 nquads +! ;
 
 \ Append one resolved point. The flag is 1 when the point is on the curve.
-
 : rpush ( x y on -- )
     nr @ maxres >= s" too many resolved points" ?err
     ron nr @ cells + !
@@ -246,7 +227,6 @@ variable robase
 
 \ Turn one contour into quadratics. Two off-curve points imply a midpoint.
 \ A straight edge is stored as a quadratic whose control point repeats the end.
-
 : build-contour ( cstart cend -- )
     ce ! cs !
     0 nr !
@@ -291,7 +271,6 @@ variable robase
     repeat ;
 
 \ Decode one simple glyph into quads. An empty or composite glyph stores none.
-
 : load-glyph ( gid -- )
     0 nquads !
     dup loca@ swap 1+ loca@ 2dup = if 2drop exit then
@@ -355,14 +334,12 @@ variable robase
     loop ;
 
 \ Release a previously loaded file image.
-
 : drop-font ( -- )
     font-data @ dup 0= if drop exit then
     free drop
     0 font-data ! ;
 
 \ Read a font file and cache head, maxp, hhea, loca, glyf, hmtx, and cmap.
-
 : load-font ( a u -- )
     drop-font
     r/o open-file throw >r

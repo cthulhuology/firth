@@ -2,20 +2,16 @@
 \ example-end runs example unless example-no-run is set.
 
 \ Nonzero skips the example body during a compile sweep.
-
 0 value example-no-run
 
 \ Remember the FFI CloseWindow before the terminal wrapper replaces it.
-
 s" CloseWindow" image-xt constant 'rl-CloseWindow
 
 \ GLFW leaves the terminal raw. Restore the controlling tty.
-
 : restore-tty ( -- )
     z" sh -c 'stty sane </dev/tty >/dev/null 2>&1' >/dev/null 2>&1" system drop ;
 
 \ Close the window, then repair the terminal.
-
 : CloseWindow ( -- )
     'rl-CloseWindow call-xt
     restore-tty ;
@@ -391,7 +387,6 @@ fvariable (ep)  fvariable (es)
 \ file after this include.
 
 \ Run example unless this image is only compiling.
-
 : example-end ( -- )
     example-no-run if exit then
     s" example" name>xt dup if

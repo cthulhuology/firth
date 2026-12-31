@@ -3,7 +3,6 @@
 \ y and eight vertical bands partition x. brute-coverage walks every curve.
 \ banded-coverage walks the packed bands. The two agree when the packing is
 \ right. The math follows Eric Lengyel's Slug coverage (public domain).
-
 8 constant HBANDS
 
 8 constant VBANDS
@@ -15,7 +14,6 @@
 8192 constant maxlist
 
 \ Texel (onX onY ctrlX ctrlY). Curve k uses texels loc and loc+1.
-
 create ctex maxtex 4 * floats allot
 
 variable ntex
@@ -155,45 +153,37 @@ variable sort-off
 variable sort-end
 
 \ Clamp a coverage sample to 0..1.
-
 : fsaturate ( F: r -- r' )
     0e fmax 1e fmin ;
 
 \ Add the top float into the cell at a.
-
 : f+! ( a -- ) ( F: r -- )
     dup f@ f+ f! ;
 
 \ Keep the greater of the stored value and the top float.
-
 : fmax! ( a -- ) ( F: r -- )
     dup f@ fmax f! ;
 
 \ Store one component of curve texel idx.
-
 : ctx! ( idx comp -- ) ( F: v -- )
     swap 4 * + floats ctex + f! ;
 
 \ Fetch one component of curve texel idx.
-
 : ctx@ ( idx comp -- ) ( F: -- v )
     swap 4 * + floats ctex + f@ ;
 
 \ Sign bit of a float as 0 or 1.
-
 : fsign ( F: r -- ) ( -- 0|1 )
     f0< 1 and ;
 
 \ Root-eligibility bits. Bit 0 is the first root. Bit 8 is the second.
 \ The three signs index the constant 0x2E74.
-
 : rootcode3 ( F: a b c -- ) ( -- code )
     fsign 4 * fsign 2 * fsign + +
     $2E74 swap rshift $0101 and ;
 
 \ Horizontal-ray parameters t where the quadratic crosses y = 0.
 \ The two results are the corresponding x positions.
-
 : solve-horiz ( -- ) ( F: -- rx1 rx2 )
     p1x f@ p2x f@ 2e f* f- p3x f@ f+ ax f!
     p1y f@ p2y f@ 2e f* f- p3y f@ f+ ay f!
@@ -209,7 +199,6 @@ variable sort-end
     ax f@ t2 f@ f* bx f@ 2e f* f- t2 f@ f* p1x f@ f+ ;
 
 \ Vertical-ray parameters t where the quadratic crosses x = 0.
-
 : solve-vert ( -- ) ( F: -- ry1 ry2 )
     p1x f@ p2x f@ 2e f* f- p3x f@ f+ ax f!
     p1y f@ p2y f@ 2e f* f- p3y f@ f+ ay f!
@@ -225,7 +214,6 @@ variable sort-end
     ay f@ t2 f@ f* by f@ 2e f* f- t2 f@ f* p1y f@ f+ ;
 
 \ Load the quadratic at texel loc, relative to the current sample.
-
 : load-curve ( loc -- )
     dup 0 ctx@ sx f@ f- p1x f!
     dup 1 ctx@ sy f@ f- p1y f!
@@ -235,7 +223,6 @@ variable sort-end
     1+ 1 ctx@ sy f@ f- p3y f! ;
 
 \ Accumulate one horizontal-ray intersection into xcov and xwgt.
-
 : acc-horiz ( -- )
     p1y f@ p2y f@ p3y f@ rootcode3
     dup 0= if drop exit then
@@ -250,7 +237,6 @@ variable sort-end
     then ;
 
 \ Accumulate one vertical-ray intersection into ycov and ywgt.
-
 : acc-vert ( -- )
     p1x f@ p2x f@ p3x f@ rootcode3
     dup 0= if drop exit then
@@ -265,7 +251,6 @@ variable sort-end
     then ;
 
 \ Nonzero-fill coverage from the four accumulators.
-
 : calc-coverage ( -- ) ( F: -- cov )
     xcov f@ xwgt f@ f* ycov f@ ywgt f@ f* f+ fabs
     xwgt f@ ywgt f@ f+ epsL f@ fmax f/
@@ -273,12 +258,10 @@ variable sort-end
     fmax fsaturate ;
 
 \ Clear the four coverage accumulators.
-
 : zero-acc ( -- )
     0e xcov f! 0e xwgt f! 0e ycov f! 0e ywgt f! ;
 
 \ Coverage at a sample, considering every curve.
-
 : brute-coverage ( F: sx sy -- F: cov )
     sy f! sx f!
     zero-acc
@@ -288,7 +271,6 @@ variable sort-end
     calc-coverage ;
 
 \ Coverage from the winding magnitudes only, without the optical weights.
-
 : brute-min ( F: sx sy -- F: cov )
     sy f! sx f!
     zero-acc
@@ -298,12 +280,10 @@ variable sort-end
     xcov f@ fabs ycov f@ fabs fmin fsaturate ;
 
 \ Convert a font-unit coordinate to em space.
-
 : fu>em ( n -- ) ( F: -- v )
     s>f units-per-em @ s>f f/ ;
 
 \ Record one curve's bounds and widen the glyph box.
-
 : curve-extents ( base k -- )
     ext-k !
     ext-base !
@@ -317,7 +297,6 @@ variable sort-end
     fdup cymax ext-k @ floats + f! gymax f@ fmax gymax f! ;
 
 \ Pack the current glyph's quads into the curve buffer, in em units.
-
 : build-curves ( -- )
     nquads @ maxcurv > s" glyph has too many curves" ?err
     0 ntex ! 0 ncurv !
@@ -341,7 +320,6 @@ variable sort-end
     loop ;
 
 \ Band transform from the glyph box. A zero span becomes one em.
-
 : setup-bands ( -- )
     1e 65536e f/ epsL f!
     1e 1024e f/ epsf f!
@@ -357,7 +335,6 @@ variable sort-end
     spany f@ HBANDS s>f f/ dyH f! ;
 
 \ Selection-sort band-list[off,end) by descending keybase[entry].
-
 : sort-seg ( keybase off end -- )
     sort-end !
     sort-off !
@@ -380,20 +357,17 @@ variable sort-end
     loop ;
 
 \ Append a curve index to the band list.
-
 : band-append ( k -- )
     nlist @ maxlist >= s" too many band entries" ?err
     band-list nlist @ cells + !
     1 nlist +! ;
 
 \ Y range of horizontal band j, expanded by the overlap epsilon.
-
 : hband-range ( j -- )
     s>f dyH f@ f* gymin f@ f+
     fdup epsf f@ f- by0 f! dyH f@ f+ epsf f@ f+ by1 f! ;
 
 \ True when curve k crosses horizontal band j's y range and is not flat.
-
 : in-hband? ( k -- flag )
     >r
     cymin r@ floats + f@ cymax r@ floats + f@ f= if
@@ -404,13 +378,11 @@ variable sort-end
     r> drop ;
 
 \ X range of vertical band j, expanded by the overlap epsilon.
-
 : vband-range ( j -- )
     s>f dyV f@ f* gxmin f@ f+
     fdup epsf f@ f- bx0 f! dyV f@ f+ epsf f@ f+ bx1 f! ;
 
 \ True when curve k crosses vertical band j's x range and is not flat.
-
 : in-vband? ( k -- flag )
     >r
     cxmin r@ floats + f@ cxmax r@ floats + f@ f= if
@@ -421,7 +393,6 @@ variable sort-end
     r> drop ;
 
 \ Fill the horizontal bands and sort each one by descending max x.
-
 : build-hbands ( -- )
     0 nlist !
     HBANDS 0 ?do
@@ -435,7 +406,6 @@ variable sort-end
     loop ;
 
 \ Fill the vertical bands and sort each one by descending max y.
-
 : build-vbands ( -- )
     VBANDS 0 ?do
         nlist @ vband-off i cells + !
@@ -448,7 +418,6 @@ variable sort-end
     loop ;
 
 \ Zero every band count. An empty glyph keeps these zeros.
-
 : clear-bands ( -- )
     HBANDS 0 ?do
         0 hband-count i cells + !
@@ -459,7 +428,6 @@ variable sort-end
     0 nlist ! ;
 
 \ Build curve and band buffers for one glyph id.
-
 : slug-build ( gid -- )
     load-glyph
     build-curves
@@ -470,7 +438,6 @@ variable sort-end
     build-vbands ;
 
 \ Coverage at a sample, using only the curves in its two bands.
-
 : banded-coverage ( F: sx sy -- F: cov )
     sy f! sx f!
     zero-acc

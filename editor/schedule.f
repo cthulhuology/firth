@@ -79,17 +79,22 @@ def ed-timer-signal
 
 \ Continue silent trace stops until a watch changes, a breakpoint, or the budget.
 : ed-debug-filter ( -- action )
-    200 debug-cell @ if 0 ed-yield-pending ! 0 ed-watch-auto ! 0 exit then
+    {: | access :}
+    200 debug-cell @ if ed-access-reset 0 ed-yield-pending ! 0 ed-watch-auto ! 0 exit then
     ed-yield-pending @ if 2 exit then
     ed-watch-active @ 0= if 0 exit then
-    ed-watch-start @ if 0 ed-watch-start ! ed-watch-check drop -1 exit then
-    176 debug-cell @ 2 <> if 0 ed-watch-auto ! 0 exit then
+    ed-watch-start @ if
+        0 ed-watch-start ! ed-watch-check drop ed-access-prepare -1 exit
+    then
+    176 debug-cell @ 2 <> if ed-access-reset 0 ed-watch-auto ! 0 exit then
+    ed-access-complete to access
+    ed-watch-check if ed-watch-hit @ to access then
+    access if access ed-watch-hit ! 0 ed-watch-auto !
+        s" watched access/change; stopped after the instruction; counters in memory browser" ed-message 0 exit
+    then
     ed-watch-auto @ 0= if 0 exit then
     1 ed-watch-steps +!
-    ed-watch-check if
-        0 ed-watch-auto ! s" data watch changed; stopped after the writing instruction" ed-message 0 exit
-    then
     ed-watch-steps @ ed-watch-budget @ >= if
         0 ed-watch-auto ! s" watch instruction budget reached; F5 continues" ed-message 0 exit
-    then -1 ;
+    then ed-access-prepare -1 ;
 

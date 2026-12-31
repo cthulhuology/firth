@@ -111,6 +111,9 @@ variable ed-log-capacity
 \ Transcript scrollback in wrapped display rows.
 variable ed-log-scroll
 
+\ First retained transcript byte shown after clearing the display.
+variable ed-log-start
+
 \ True when the document contains the navigable retained system source.
 variable ed-system-buffer
 
@@ -413,3 +416,14 @@ create ed-file-stat 144 allot
         swap 56 + ed-line rot move
     else drop 0 ed-line-length ! 0 ed-line-cursor ! then ;
 
+\ Optional frame action for automation and workspace extensions.
+variable editor-frame
+
+\ True while the native window is open.
+variable ed-opened
+
+\ Release the editor's graphics connection before copying the live process.
+variable ed-fork-release
+
+\ Recreate the parent's window after its child has received the released state.
+variable ed-fork-restore

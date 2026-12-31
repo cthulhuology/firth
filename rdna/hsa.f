@@ -117,7 +117,6 @@ function: hsa_signal_load_scacquire ( h -- n )
 function: hsa_signal_wait_scacquire ( h condition compare ticks wait-state -- n )
 
 \ Later wrappers belong to raylib again.
-
 library raylib raylib.dll libraylib.so
 
 \ Scratch slot receiving a borrowed diagnostic pointer from hsa_status_string.

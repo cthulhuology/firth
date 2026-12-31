@@ -3,6 +3,12 @@
 \ Rectangles contain pixel x, y, width, and height.
 create ed-source-box 32 allot
 
+\ Source text viewport inside the source workspace, excluding its shared mode footer.
+create ed-source-text-box 32 allot
+
+\ Native disassembly viewport, visible beside or below stopped source.
+create ed-instruction-box 32 allot
+
 \ Main transcript rectangle.
 create ed-history-box 32 allot
 
@@ -104,7 +110,25 @@ variable ed-wrap-cols
     ed-source-box @ ed-source-box 8 + @ ed-source-box 24 + @ + 26 -
     ed-source-box 16 + @ 26 ed-mode-box ed-rectangle
     ed-history-box @ ed-history-box 8 + @ ed-history-box 24 + @ + 26 -
-    ed-history-box 16 + @ 26 ed-repl-box ed-rectangle ;
+    ed-history-box 16 + @ 26 ed-repl-box ed-rectangle
+    ed-source-box @ ed-source-box 8 + @ ed-source-box 16 + @
+    ed-source-box 24 + @ 26 - ed-source-text-box ed-rectangle
+    ed-instruction-box 32 erase
+    ed-execution-active? if
+        ed-source-box 16 + @ 1200 >= if
+            ed-source-box 16 + @ 44 * 100 / to split
+            split ed-source-text-box 16 + !
+            ed-source-box @ split + 8 + ed-source-box 8 + @
+            ed-source-box 16 + @ split - 8 - ed-source-box 24 + @ 26 -
+            ed-instruction-box ed-rectangle
+        else
+            ed-source-box 24 + @ 34 - 45 * 100 / to split
+            split ed-source-text-box 24 + !
+            ed-source-box @ ed-source-box 8 + @ split + 8 +
+            ed-source-box 16 + @ ed-source-box 24 + @ 34 - split -
+            ed-instruction-box ed-rectangle
+        then
+    then ;
 
 \ Split one visual row at a word boundary, hard-wrapping only an oversized word.
 : ed-wrap-row ( a n cols -- shown consumed )
@@ -145,7 +169,7 @@ variable ed-wrap-cols
     ed-wrap-cols @ cols <> ed-wrap-length @ ed-log-length @ > or if
         0 ed-wrap-count !
     then
-    0 to p ed-wrap-count @ if
+    ed-log-start @ to p ed-wrap-count @ if
         -1 ed-wrap-count +! ed-wrap-index @ ed-wrap-count @ 16 * + @ to p
     then
     begin p ed-log-length @ < while
@@ -153,4 +177,8 @@ variable ed-wrap-cols
         ed-wrap-reserve ed-wrap-index @ ed-wrap-count @ 16 * + to row
         p row ! shown row 8 + ! 1 ed-wrap-count +! p used + to p
     repeat cols ed-wrap-cols ! ed-log-length @ ed-wrap-length ! ;
+
+\ Clear displayed output while preserving the session archive and replayable command records.
+: ed-log-clear ( -- )
+    ed-log-length @ ed-log-start ! 0 ed-log-scroll ! 0 ed-wrap-count ! -1 ed-wrap-length ! ;
 

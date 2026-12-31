@@ -53,6 +53,7 @@ ed-start-floating 'DATA @d - constant ed-start-float-offset
     ['] ed-font catch dup if
         drop-font CloseWindow throw
     then drop
+    ['] ed-fork-window-release ed-fork-release ! ['] ed-fork-window-restore ed-fork-restore !
     ed-runtime-floor code-origin + ed-code-floor ! ed-scheduler-on
     input-fd ed-original-input !
     0 ed-quitting ! 0 ed-frames ! 1 ed-focus ! 1 ed-opened !
@@ -114,11 +115,14 @@ s" where" image-xt constant ed-terminal-where
 
 \ Release the editor before exiting, including when bye is evaluated at a debug stop.
 : ed-shutdown ( -- )
-    0 ed-runtime-active ! ed-opened @ if ed-close then ;
+    0 ed-runtime-active ! ed-jobs-close ed-opened @ if ed-close then ;
 
 \ Exit the editor image through its normal window and runtime cleanup.
-: bye ( -- ) ed-shutdown 0 sys_exit, ;
+: bye ( -- ) ed-fork-child @ if 0 ed-fork-exit then ed-shutdown 0 sys_exit, ;
+
+\ Mark the most recently declared data word volatile, independently of code immediacy.
+: data-volatile ( -- )
+    dev-flush ed-data-latest dup 0= s" no named data allocation to mark" ?err ed-data-mark-volatile ; immediate
 
 \ Session documents, heap pointers, GPU handles, and journals never enter saved images.
 editor-data-start >dfa here over - volatile
-

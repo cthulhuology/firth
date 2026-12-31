@@ -1,6 +1,5 @@
 \ Headless GPU checks. slug-gpu dispatches the full curve loop.
 \ slug-band dispatches the banded kernel. Both compare against brute-coverage.
-
 variable gpu-out
 
 gpu-out cell volatile
@@ -16,7 +15,6 @@ gpu-band cell volatile
 variable listpos
 
 \ Largest curve count in any one band.
-
 : maxcount ( -- n )
     0
     HBANDS 0 ?do
@@ -27,12 +25,10 @@ variable listpos
     loop ;
 
 \ Bytes in the single-glyph band buffer, including its list.
-
 : band-bytes ( -- n )
     128 nlist @ maxcount + 4 * + ;
 
 \ Store one header. cnt is the curve count and off is the list index.
-
 : store-band ( base hdr off cnt -- )
     wr-cnt !
     wr-off !
@@ -48,7 +44,6 @@ variable listpos
     drop ;
 
 \ Serialize horizontal bands, then vertical bands.
-
 : fill-bands ( base -- )
     dup band-bytes erase
     128 listpos !
@@ -61,7 +56,6 @@ variable listpos
     drop ;
 
 \ Bind the output and the curves, then dispatch the unbanded kernel.
-
 : dispatch-curves ( c -- )
     build-one slug-map
     128 gpu-context-open
@@ -80,7 +74,6 @@ variable listpos
     slug-n 1 gpu-dispatch ;
 
 \ Compare one glyph and close the GPU.
-
 : gpu-one ( c -- )
     ." '" dup emit ." ' curves="
     dispatch-curves
@@ -91,7 +84,6 @@ variable listpos
     gpu-close cr ;
 
 \ Compare the unbanded kernel with the CPU reference.
-
 : (slug-gpu) ( a u -- )
     load-font
     [char] A gpu-one
@@ -100,12 +92,10 @@ variable listpos
     [char] g gpu-one ;
 
 \ Compare the unbanded kernel with the CPU reference.
-
 : slug-gpu ( a u -- )
     ['] (slug-gpu) slug-guard ;
 
 \ Bind curves and bands, then dispatch the banded kernel.
-
 : dispatch-bands ( c -- )
     build-one slug-map
     128 gpu-context-open
@@ -131,7 +121,6 @@ variable listpos
     slug-n 1 gpu-dispatch ;
 
 \ Compare one banded glyph and close the GPU.
-
 : band-one ( c -- )
     ." '" dup emit ." ' curves="
     dispatch-bands
@@ -142,7 +131,6 @@ variable listpos
     gpu-close cr ;
 
 \ Dispatch the banded kernel for A, O, B, and g.
-
 : (slug-band) ( a u -- )
     load-font
     [char] A band-one
@@ -151,7 +139,6 @@ variable listpos
     [char] g band-one ;
 
 \ Compare the banded kernel with the CPU reference.
-
 : slug-band ( a u -- )
     ['] (slug-band) slug-guard ;
 

@@ -50,6 +50,8 @@ Apply this layout throughout every `.f` file, including host code and tests:
 - Put a blank line before the description comment and a blank line after each
   definition. Give each definition its own description and layout, including
   primitives, aliases, constants, values, and storage declarations.
+- Keep the description comment directly above its declaration, with no blank
+  lines between them, so source navigation and graph nodes can find the docs.
 - Describe what the word does. Keep useful stack effects alongside the code.
 - Do not put blank lines inside a colon body: they select scratch. Use
   backslash comment-only lines to divide a long body.

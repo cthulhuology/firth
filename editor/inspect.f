@@ -9,6 +9,18 @@ create ed-floating 112 allot
 \ Sixteen data-change watchpoints: address, length, enabled, old bytes.
 create ed-watches 4608 allot
 
+\ Access mode and counters per watch: mode, reads, writes, last IP, last address,
+\ pending access kind, pending instruction, pending address. Modes: 1 change,
+\ 2 read, 4 write, 6 read/write. Zero retains the default change mode.
+create ed-watch-access 1024 allot
+
+\ Heap snapshots for watches larger than the inline 256-byte snapshot.
+create ed-watch-snapshots 128 allot
+
+\ Resolve a watch's snapshot while preserving the existing fixed record layout.
+: ed-watch-snapshot ( slot -- address )
+    dup ed-watches - 288 / cells ed-watch-snapshots + @ dup if nip else drop 24 + then ;
+
 \ True during an explicitly monitored native execution.
 variable ed-watch-active
 
@@ -93,26 +105,133 @@ variable ed-last-stop
     {: | a n slot :}
     to n to a
     a n ed-data? 0= s" watch is outside allocated Firth data" ?err
-    n 256 > s" a watch may span at most 256 bytes" ?err
     16 0 do ed-watches i 288 * + to slot slot @ 0= if
-        a slot ! n slot 8 + ! 1 slot 16 + ! a slot 24 + n move i unloop exit
+        n 256 > if n allocate throw else 0 then ed-watch-snapshots i cells + !
+        i 64 * ed-watch-access + 64 erase
+        a slot ! n slot 8 + ! 1 slot 16 + ! a slot ed-watch-snapshot n move i unloop exit
     then loop s" watch table is full" errmsg! -2 throw ;
 
 \ Remove one zero-based watch slot without changing the watched data.
 : ed-unwatch ( slot -- )
-    dup 0< over 16 >= or s" invalid watch slot" ?err 288 * ed-watches + 288 erase ;
+    dup 0< over 16 >= or s" invalid watch slot" ?err
+    dup cells ed-watch-snapshots + dup @ ?dup if free throw then 0 swap !
+    dup 64 * ed-watch-access + 64 erase 288 * ed-watches + 288 erase ;
 
 \ Compare all enabled watches and refresh their saved bytes after any changes.
 : ed-watch-check ( -- changed )
-    {: | slot :}
+    {: | slot previous offset :}
     0 ed-watch-hit !
     16 0 do ed-watches i 288 * + to slot
-        slot @ 0<> slot 16 + @ and if
-            slot @ slot 8 + @ slot 24 + slot 8 + @ compare if
-                i 1+ ed-watch-hit ! slot @ slot 24 + slot 8 + @ move
+        slot @ 0<> slot 16 + @ and
+        ed-watch-access i 64 * + @ dup 0= swap 1 = or and if
+            slot @ slot 8 + @ slot ed-watch-snapshot slot 8 + @ compare if
+                i 1+ ed-watch-hit ! slot ed-watch-snapshot to previous 0 to offset
+                begin offset slot 8 + @ < if
+                    slot @ offset + c@ previous offset + c@ = else 0 then while offset 1+ to offset repeat
+                slot @ offset + ed-watch-access i 64 * + 32 + !
+                slot @ previous slot 8 + @ move
             then
         then
     loop ed-watch-hit @ 0<> ;
+
+\ Validate a watch slot before accessing its metadata.
+: ed-watch-slot ( index -- slot )
+    dup 0< over 16 >= or s" invalid watch slot" ?err
+    288 * ed-watches + dup @ 0= s" empty watch slot" ?err ;
+
+\ Pause or resume a watch without losing its range or access counters.
+: ed-watch-toggle ( index -- )
+    ed-watch-slot dup 16 + @ 0= 1 and over 16 + !
+    dup @ over ed-watch-snapshot rot 8 + @ move ;
+
+\ Select change, read, write, or read/write tracking for a watch.
+: ed-watch-mode! ( mode index -- )
+    {: mode index :} index ed-watch-slot drop
+    mode 1 = mode 2 = or mode 4 = or mode 6 = or 0= s" invalid watch mode" ?err
+    mode ed-watch-access index 64 * + ! ;
+
+\ Translate an x86 register number into Linux's saved general-register order.
+: ed-xreg ( number -- value )
+    dup 8 >= if 8 - cells else
+        case 0 of 104 endof 1 of 112 endof 2 of 96 endof 3 of 88 endof
+            4 of 120 endof 5 of 80 endof 6 of 72 endof 7 of 64 endof
+        endcase
+    then trap-registers + @ ;
+
+\ Record overlap with an actual decoded operand, without dereferencing it.
+: ed-access-range ( address length kind -- )
+    {: address length kind | slot meta low high :}
+    length 0> 0= if exit then
+    16 0 do ed-watches i 288 * + to slot ed-watch-access i 64 * + to meta
+        slot @ 0<> slot 16 + @ and if
+            slot @ address max to low slot @ slot 8 + @ + address length + min to high
+            low high < if
+                meta 40 + dup @ kind or swap ! dis.start @ meta 48 + ! low meta 56 + !
+            then
+        then
+    loop ;
+
+\ Resolve the explicit ModR/M memory operand using the interrupted registers.
+: ed-effective-address ( -- address )
+    dis.displacement @
+    dis.rip @ if dis.cursor @ + else dis.rm @ dup 0< if drop else ed-xreg + then then
+    dis.index @ dup 0< if drop else ed-xreg dis.scale @ * + then ;
+
+\ Classify a decoded memory operand as read (2), write (4), or both (6).
+: ed-access-kind ( -- kind )
+    dis.name @ dis.name.length @ s" cmp" compare 0=
+    dis.name @ dis.name.length @ s" test" compare 0= or if 2 exit then
+    dis.form @ operand.reg.rm = if 2 exit then
+    dis.name @ dis.name.length @ s" mov" compare 0=
+    dis.name @ dis.name.length @ s" movsd" compare 0= or
+    dis.name @ dis.name.length @ s" movss" compare 0= or if 4 exit then
+    dis.name @ dis.name.length @ s" set" compare 0= if 4 exit then
+    dis.name @ dis.name.length @ s" fstp" compare 0=
+    dis.name @ dis.name.length @ s" fistp" compare 0= or
+    dis.name @ dis.name.length @ s" fnstcw" compare 0= or if 4 exit then
+    dis.name @ dis.name.length @ s" fld" compare 0=
+    dis.name @ dis.name.length @ s" fild" compare 0= or
+    dis.name @ dis.name.length @ s" fldcw" compare 0= or
+    dis.name @ dis.name.length @ s" call" compare 0= or
+    dis.name @ dis.name.length @ s" jmp" compare 0= or
+    dis.name @ dis.name.length @ s" mul" compare 0= or
+    dis.name @ dis.name.length @ s" imul" compare 0= or
+    dis.name @ dis.name.length @ s" div" compare 0= or
+    dis.name @ dis.name.length @ s" idiv" compare 0= or if 2 exit then 6 ;
+
+\ Forget operands which were not followed by a completed trace instruction.
+: ed-access-reset ( -- )
+    16 0 do 0 ed-watch-access i 64 * + 40 + ! loop ;
+
+\ Decode the next native instruction before resuming, including string operands.
+: ed-access-prepare ( -- )
+    {: | pc n source dest :}
+    ed-access-reset trap-registers 128 + @ to pc
+    pc code-origin < pc code-limit >= or if exit then
+    pc dis.cursor ! code-limit pc 15 + min dis.limit ! 0 dis.image ! dis.decode
+    dis.form @ operand.byte = if exit then
+    dis.opcode @ $a4 = dis.opcode @ $a6 = or dis.opcode @ $aa = or if
+        dis.rep @ if 1 ed-xreg 0= if exit then then 1 to n
+        6 ed-xreg to source 7 ed-xreg to dest
+        dis.opcode @ $aa <> if source n 2 ed-access-range then
+        dest n dis.opcode @ $a6 = if 2 else 4 then ed-access-range exit
+    then
+    dis.form @ operand.rm.reg = dis.form @ operand.reg.rm = or
+    dis.form @ operand.rm.immediate = or dis.form @ operand.rm = or
+    dis.form @ operand.rm.cl = or dis.mode @ 3 <> and dis.address.only @ 0= and if
+        ed-effective-address dis.rm.width @ 7 + 8 / ed-access-kind ed-access-range
+    then ;
+
+\ Commit accesses only after the processor reports completion of one instruction.
+: ed-access-complete ( -- hit )
+    {: | meta kind mode hit :} 0 to hit
+    16 0 do ed-watch-access i 64 * + to meta meta 40 + @ to kind
+        kind if
+            kind 2 and if 1 meta 8 + +! then kind 4 and if 1 meta 16 + +! then
+            meta 48 + @ meta 24 + ! meta 56 + @ meta 32 + !
+            meta @ to mode mode kind and if i 1+ to hit then
+        then
+    loop ed-access-reset hit ;
 
 \ Execute a word with instruction-level data-change detection, then stop once more.
 : watch-run ( xt -- )
@@ -125,11 +244,11 @@ variable ed-last-stop
 : ed-continue ( -- )
     trapped? 0= s" no suspended program" ?err
     ed-watch-active @ if
-        ed-watch-check drop 0 ed-watch-steps ! 1 ed-watch-auto ! step
+        ed-watch-check drop ed-access-prepare 0 ed-watch-steps ! 1 ed-watch-auto ! step
     else cont then ;
 
 \ Step exactly one instruction even during a monitored run.
-: ed-step ( -- ) 0 ed-watch-auto ! step ;
+: ed-step ( -- ) 0 ed-watch-auto ! ed-watch-active @ if ed-access-prepare then step ;
 
 \ Stop monitoring and abandon the interrupted REPL command safely.
 : ed-abort ( -- ) 0 ed-watch-active ! 0 ed-watch-auto ! abort-trap ;

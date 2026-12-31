@@ -1,6 +1,5 @@
 \ One glyph through the unbanded Slug kernel. slug-shot writes /tmp/slug.png.
 \ slug-view opens a window. SPACE cycles A, O, B, and g. Q closes it.
-
 128 constant view-maxc
 
 variable view-out
@@ -26,7 +25,6 @@ create view-texture 24 allot
 view-texture 24 volatile
 
 \ Fill the unbanded kernarg from the current glyph mapping.
-
 : view-args ( -- )
     gpu-arguments >r
     ncurv @ r@ 16 + l!
@@ -36,7 +34,6 @@ view-texture 24 volatile
     fppe f@ r> 36 + sf! ;
 
 \ Rebuild one glyph, dispatch, and pack slug-pixels.
-
 : draw-glyph ( c -- )
     build-one slug-map
     ncurv @ view-maxc > s" glyph has too many curves" ?err
@@ -46,7 +43,6 @@ view-texture 24 volatile
     view-out @ gpu-host drop read-rgba ;
 
 \ Open the GPU, render c, and write /tmp/slug.png.
-
 : open-glyph ( c -- )
     view-origin 8 erase
     128 gpu-context-open
@@ -60,7 +56,6 @@ view-texture 24 volatile
     ." wrote /tmp/slug.png" cr ;
 
 \ Draw the glyph texture across the window.
-
 : paint-glyph ( -- )
     view-source 16 erase
     slug-w s>f view-source 8 + sf!
@@ -71,7 +66,6 @@ view-texture 24 volatile
     view-texture view-source view-dest view-origin 0e WHITE DrawTexturePro ;
 
 \ SPACE advances to the next of the four glyphs.
-
 : cycle-glyph ( -- )
     KEY_SPACE IsKeyPressed 1 and if
         view-index @ 1+ 4 mod dup view-index !
@@ -80,19 +74,16 @@ view-texture 24 volatile
     then ;
 
 \ Render A and close the GPU. No window.
-
 : (slug-shot) ( a u -- )
     load-font
     [char] A open-glyph
     gpu-close ;
 
 \ Write /tmp/slug.png for glyph A.
-
 : slug-shot ( a u -- )
     ['] (slug-shot) slug-guard ;
 
 \ Render A, then cycle glyphs until Q or the window closes.
-
 : (slug-view) ( a u -- )
     {: | frames :}
     load-font
@@ -118,7 +109,6 @@ view-texture 24 volatile
     gpu-close ;
 
 \ Open the glyph window. The path is the TrueType file.
-
 : slug-view ( a u -- )
     ['] (slug-view) slug-guard ;
 

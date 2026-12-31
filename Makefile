@@ -37,8 +37,8 @@ firth-shady: firth-haiku-rdna firth-shady.f shady/ttf.f shady/slug.f \
 		shady/view.f shady/grid.f shady/crawl.f shady/show.f
 	./firth-haiku-rdna 's" firth-shady.f" run'
 
-firth-editor: firth-shady firth-editor.f compat/io.f editor/model.f \
-		editor/inspect.f editor/navigate.f editor/schedule.f editor/layout.f editor/compile.f editor/window.f editor/main.f
+firth-editor: firth-shady firth-editor.f compat/io.f editor/shell-bindings.f editor/fork-bindings.f editor/model.f \
+		editor/inspect.f editor/navigate.f editor/data.f editor/debugger.f editor/schedule.f editor/layout.f editor/execution.f editor/graph.f editor/compile.f editor/fork.f editor/window.f editor/shell.f editor/main.f
 	./firth-shady 's" firth-editor.f" run'
 	mv -f firth-editor.next firth-editor
 

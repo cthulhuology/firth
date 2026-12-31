@@ -1,7 +1,6 @@
 \ Display a compiled haiku with raylib.
 \ haiku runs one file, salon runs a directory, samples writes PNGs,
 \ haiku-url fetches a page, and play chooses from the string.
-
 512 constant WIN
 
 800 constant SHOW
@@ -51,7 +50,6 @@ create tv 16 allot
 variable tm-p
 
 \ libc for the salon clock. Wrappers already bound keep their library.
-
 library libc libc.dll libc.so.6
 
 function: gettimeofday ( a a -- i )
@@ -59,7 +57,6 @@ function: gettimeofday ( a a -- i )
 library raylib raylib.dll libraylib.so
 
 \ Local seconds since midnight, with a fractional second.
-
 : seconds-today ( F: -- r )
     tv 0 gettimeofday drop1
     tv localtime tm-p cell!
@@ -69,7 +66,6 @@ library raylib raylib.dll libraylib.so
     tv 8 + @ s>f 1000000e f/ f+ ;
 
 \ Copy a counted string and append NUL. Returns the address, or 0 on failure.
-
 create zpad 1024 allot
 
 variable zlen
@@ -85,7 +81,6 @@ variable zlen
     zpad ;
 
 \ Remember the file to reload.
-
 : set-path ( a n -- )
     dup 511 > if drop2 s" path too long" haiku-error exit then
     dup haiku-len cell!
@@ -93,7 +88,6 @@ variable zlen
     0 haiku-path haiku-len @ + cstore ;
 
 \ Read the current path into src.
-
 : slurp ( -- a n )
     haiku-path LoadFileText
     dup 0= if
@@ -124,7 +118,6 @@ variable zlen
     shd z" memory_val" GetShaderLocation mem-loc cell! ;
 
 \ Compile the current path and upload the shader.
-
 : reload ( -- )
     shd IsShaderValid if shd UnloadShader then
     slurp
@@ -200,7 +193,6 @@ variable zlen
     CloseWindow ;
 
 \ Compile a file and leave the shader in the buffer. No window.
-
 : haiku-compile ( a n -- )
     0 to haiku-bad
     set-path
@@ -210,7 +202,6 @@ variable zlen
     compile-haiku ;
 
 \ Show one haiku file until quit, or for haiku-frames frames.
-
 : haiku ( a n -- )
     0 to haiku-bad
     0 SetConfigFlags
@@ -226,7 +217,6 @@ variable zlen
     show-loop ;
 
 \ Compile source already in memory and show it. No hot reload.
-
 : show-mem ( a n -- )
     0 watching cell!
     0 haiku-len cell!
@@ -247,14 +237,12 @@ variable zlen
     show-loop ;
 
 \ ---- url ----
-
 variable ft-a
 variable ft-n
 variable ft-p
 variable ft-p2
 
 \ Remainder from the first match of pat, including the match.
-
 : find-text ( a n pat n2 -- a3 n3 flag )
     ft-p2 cell!
     ft-p cell!
@@ -296,7 +284,6 @@ variable k-n2
     k-a @ k-n2 @ k-p @ k-n2 @ compare 0= ;
 
 \ True when the text ends with the pattern.
-
 : ends-with? ( a n pat n2 -- flag )
     k-n2 cell!
     k-p cell!
@@ -336,7 +323,6 @@ variable dc-i
     again ;
 
 \ Pull the hidden textarea out of a Forth Salon page. Raw text passes through.
-
 : extract ( a n -- a2 n2 )
     2dup s" <textarea" find-text 0= if drop2 exit then
     2swap drop2
@@ -401,7 +387,6 @@ variable cmdlen
     show-mem ;
 
 \ ---- salon ----
-
 2500 constant show-max
 
 create show-a show-max cells allot
@@ -656,7 +641,6 @@ variable paused
     salon-loop ;
 
 \ ---- samples ----
-
 create pngbuf 1024 allot
 create basebuf 256 allot
 create shot 32 allot
@@ -726,7 +710,6 @@ variable failed
     failed @ . cr ;
 
 \ A file, a directory, or a URL.
-
 : play ( a n -- )
     2dup s" ://" find-text nip nip if
         haiku-url exit

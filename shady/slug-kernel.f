@@ -3,27 +3,22 @@
 \ of a 256-wide image. The coverage math follows Eric Lengyel's Slug.
 
 \ Convert an unsigned VGPR to f32.
-
 : v-cvt-f32-u32, ( dst src -- )
     vgpr? 256 + 6 vop1, ;
 
 \ Convert an f32 VGPR to unsigned.
-
 : v-cvt-u32-f32, ( dst src -- )
     vgpr? 256 + 7 vop1, ;
 
 \ Minimum of two f32 VGPRs.
-
 : fmin, ( dst a b -- )
     >r vgpr? 256 + r> 15 vop2, ;
 
 \ Maximum of two f32 VGPRs.
-
 : fmax, ( dst a b -- )
     >r vgpr? 256 + r> 16 vop2, ;
 
 \ Saturate an f32 VGPR to 0..1. v40 is 0 and v42 is 1.
-
 : sat, ( dst src -- )
     {: d s :}
     d s 40 fmax,
@@ -32,14 +27,12 @@
 create fb 4 allot
 
 \ Bit pattern of an f32 literal.
-
 : fbits ( F: r -- u )
     fb sf!
     fb l@ ;
 
 \ Optical weight sat(1 - 2|src|) * eligibility, folded into w by max.
 \ v31 is scratch. v43 is 2. v42 is 1. v39 is the lane predicate.
-
 : wterm, ( w src r -- )
     {: w src r :}
     31 src rdna-fabs,
@@ -51,7 +44,6 @@ create fb 4 allot
     w w 31 fmax, ;
 
 \ Horizontal ray. Signed coverage lands in v10 and the weight in v48.
-
 : horiz, ( -- )
     31 16 43 rdna-fmul, 20 14 31 rdna-fsub, 20 20 18 rdna-fadd,
     21 14 16 rdna-fsub,
@@ -79,7 +71,6 @@ create fb 4 allot
     48 24 34 wterm, 48 25 35 wterm, ;
 
 \ Vertical ray. Signed coverage lands in v11 and the weight in v49.
-
 : vert, ( -- )
     31 15 43 rdna-fmul, 20 13 31 rdna-fsub, 20 20 17 rdna-fadd,
     21 13 15 rdna-fsub,
@@ -107,7 +98,6 @@ create fb 4 allot
     49 24 34 wterm, 49 25 35 wterm, ;
 
 \ Weighted nonzero-fill coverage, left in v22. v53 is the linear epsilon.
-
 : coverage, ( -- )
     20 10 48 rdna-fmul, 21 11 49 rdna-fmul, 20 20 21 rdna-fadd, 20 20 rdna-fabs,
     21 48 49 rdna-fadd, 21 21 53 fmax, 22 20 21 33 rdna-fdiv,
@@ -115,7 +105,6 @@ create fb 4 allot
     22 22 20 fmax, 22 22 sat, ;
 
 \ Store grayscale coverage and opaque alpha at the output offset in v2.
-
 : calc-coverage, ( -- )
     coverage,
     2 22 4 0 global-store-b32, 2 22 4 4 global-store-b32, 2 22 4 8 global-store-b32,
@@ -123,7 +112,6 @@ create fb 4 allot
 
 \ Kernel that loops over every curve. Kernarg is 128 bytes:
 \ output u64, curves u64, count u32, regx0, regy0b, emPerPix, ppe.
-
 : build-kernel ( -- elf-addr elf-size )
     flow-reset reset-code
     4 0 0 s-load-b64, 6 0 8 s-load-b64, 8 0 16 s-load-b32,
@@ -163,7 +151,6 @@ create fb 4 allot
 
 \ One band loop. The counter SGPR counts down from s8. v39 is i < count.
 \ Save EXEC in s30 so exhausted lanes never gather outside their band lists.
-
 : band-loop, ( counter-sgpr count-vgpr start-vgpr ray-xt -- )
     flow-label flow-label {: ctr cnt start ray done top :}
     ctr 8 s-mov, 12 128 v-mov,
@@ -185,7 +172,6 @@ create fb 4 allot
 
 \ Banded kernel. Band headers are 16 pairs of count and list offset.
 \ Kernarg adds the band pointer, the band transform, and the max trip count.
-
 : build-banded-kernel ( -- elf-addr elf-size )
     flow-reset reset-code
     4 0 0 s-load-b64, 6 0 8 s-load-b64, 10 0 16 s-load-b64,
@@ -221,7 +207,6 @@ create fb 4 allot
 
 \ Character grid. Cells are 32 pixels. Glyph descriptors select a band base
 \ and a band transform in the shared buffers. Output is coverage times color.
-
 : build-grid-kernel ( -- elf-addr elf-size )
     flow-reset reset-code
     4 0 0 s-load-b64, 6 0 8 s-load-b64, 10 0 16 s-load-b64,
@@ -264,7 +249,6 @@ create fb 4 allot
 
 \ Inverse-perspective crawl. Screen position becomes a cell in the text plane.
 \ Coverage is multiplied by an in-bounds mask.
-
 : build-crawl-kernel ( -- elf-addr elf-size )
     flow-reset reset-code
     4 0 0 s-load-b64, 6 0 8 s-load-b64, 10 0 16 s-load-b64,
@@ -319,7 +303,6 @@ create fb 4 allot
 
 \ Multiply a haiku color by coverage. The haiku buffer is bottom-origin, so
 \ the color address is (gid xor 0xFF00) times the haiku stride.
-
 : build-composite-kernel ( -- elf-addr elf-size )
     flow-reset reset-code
     4 0 0 s-load-b64, 6 0 8 s-load-b64, 8 0 16 s-load-b64, 10 0 24 s-load-b32, wait-scalar,
