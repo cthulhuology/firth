@@ -47,7 +47,7 @@ ed-start-floating 'DATA @d - constant ed-start-float-offset
 : (editor-font) ( a n -- )
     ed-opened @ s" editor is already open" ?err
     4 SetTraceLogLevel 4 SetConfigFlags
-    1600 1100 z" Firth - editor and debugger" InitWindow
+    1600 1100 z" firth" InitWindow
     IsWindowReady 0= s" cannot open editor window" ?err
     1400 1000 SetWindowMinSize 0 SetExitKey 30 SetTargetFPS
     ['] ed-font catch dup if

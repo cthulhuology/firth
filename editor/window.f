@@ -92,7 +92,7 @@ def ed-fork-window-release
 \ Reopen a parent-owned graphics connection and upload the retained CPU font atlas.
 : (ed-fork-window-restore) ( -- )
     4 SetTraceLogLevel 4 SetConfigFlags
-    ed-fork-window-state @ ed-fork-window-state 8 + @ s" Firth - editor and debugger" >path InitWindow
+    ed-fork-window-state @ ed-fork-window-state 8 + @ s" firth" >path InitWindow
     IsWindowReady 0= s" cannot restore editor window after fork" ?err
     1400 1000 SetWindowMinSize 0 SetExitKey 30 SetTargetFPS
     ed-fork-window-state 16 + sf@ f>s ed-fork-window-state 20 + sf@ f>s SetWindowPosition

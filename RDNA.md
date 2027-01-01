@@ -93,3 +93,28 @@ A source that fails to compile is skipped. The window title and the status line 
 ```
 
 A compiler or HSA failure is caught. A message thrown as `-2` is printed as text. Any other code is printed as `error` and the number. The window and the GPU context are closed when nothing is left in flight.
+
+## Reusable model compute
+
+`make firth-rdna-compute` builds the model-independent compute extension onto
+`firth-gguf-rdna`. It adds tensor conversions, normalization, FP32/F16/BF16/Q8
+products, Q5/Q4_K/IQ4 quantized kernels, RoPE/IMRoPE, attention and KV owners,
+causal convolution/DeltaNet/GDN state, HC/PLE, pooling and block selection,
+host routing, batched experts, LoRA, and retained static/kernel workspaces.
+The numerical modules remain in `rdna/`; they contain no LLM chat policy.
+GGUF products and grouped staging reuse the checked parser and ownership layer.
+
+`make firth-llm` adds the separate `$HOME/rdna/llm` checkout. Override
+`FIRTH_LLM_DIR` to select another source location. This preserves the existing
+Llama/Mistral and pinned Qwen4Exp inference, prompt, session and serving paths.
+The external README gives commands and library contracts. Editor visualization,
+new API design and training are separate follow-up work.
+
+Runtime ownership stays serial. Nested `gpu-chain-run` scopes borrow an
+enclosing scope and only its owner ends it. Prepared kernel caches use
+explicitly prefixed private names, preserving standard words such as `count`.
+Callable observer/policy defaults use ordinary runtime words instead of
+execution tokens for immediate compiler emitters. Queue pointers, ROCr handles
+and allocation records are volatile, so saved images cannot resume stale
+resources. Saving a live Llama image and reopening the model in a fresh process
+is part of the external model suite.

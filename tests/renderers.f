@@ -223,6 +223,14 @@ create renderer-trash 512 allot
     s" compile-native-haiku" 0 cli-run
     s\" unknown word: compile-native-haiku\n" cli-error-name contents=
     s" shared RDNA image excludes haiku and Shady frontends" cli-pass
+    s" firth-gguf-rdna.f" s" /renderer-gguf-rdna" renderer-layer
+    s" firth-rdna-compute.f" s" /renderer-compute" renderer-layer
+    s" tests/compute-package.f" s" /renderer-compute-tests" renderer-layer
+    renderer-image zcount image-b zplace
+    s" compute-regressions bye" 0 cli-run
+    s\" compute host regressions passed\n" cli-output-name contents= s" " cli-error-name contents=
+    s" reusable compute emits all tensor kernels and preserves host compatibility" cli-pass
+    s" /renderer-rdna" renderer-image private-path
     s" firth-haiku-rdna.f" s" /renderer-haiku" renderer-layer
     s" firth-shady.f" s" /renderer-shady" renderer-layer
     renderer-image zcount image-b zplace
@@ -234,7 +242,25 @@ create renderer-trash 512 allot
     renderer-image renderer-next image-command 0<> abort" renderer self-rebuild failed"
     renderer-image renderer-next identical-images
     s" Shady image rebuild is byte-identical" cli-pass editor-tests
+    s" /renderer-shady" renderer-image private-path
+    s" firth-editor.f" s" /renderer-editor-llm-base" renderer-layer
+    s" tests/editor-llm-package.f" s" /renderer-editor-llm-exit" renderer-layer
+    renderer-image zcount image-b zplace
+    s\" s\" tests/editor-llm-exit.f\" run" 0 cli-run
+    s" " cli-output-name contents= s" " cli-error-name contents=
+    s" combined editor shutdown terminates foreign worker threads" cli-pass
+    s" /renderer-editor-llm-base" renderer-image private-path
+    s" tests/editor-chat-package.f" s" /renderer-editor-chat" renderer-layer
+    renderer-image zcount image-b zplace
+    s\" s\" tests/editor-chat.f\" run" 0 cli-run
+    s\" editor chat service regressions passed\n" cli-output-name contents= s" " cli-error-name contents=
+    s" editor chat refresh, cancellation, callback cleanup and floating state" cli-pass
+    s" /renderer-editor-chat" renderer-discard
     s" /renderer-raylib" renderer-discard s" /renderer-rdna" renderer-discard
     s" /renderer-haiku" renderer-discard s" /renderer-shady" renderer-discard
+    s" /renderer-gguf-rdna" renderer-discard s" /renderer-compute" renderer-discard
+    s" /renderer-editor-llm-base" renderer-discard
+    s" /renderer-editor-llm-exit" renderer-discard
+    s" /renderer-compute-tests" renderer-discard
     s" /renderer-rebuilt" renderer-discard s" /renderer-recipe.f" renderer-discard ;
 

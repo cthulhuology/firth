@@ -63,8 +63,31 @@ firth-gguf-rdna: firth-rdna firth-gguf-rdna.f compat/io.f gguf/ggml-types.f \
 		gguf/gguf.f gguf/gguf-set.f gguf/gguf-gpu.f
 	./firth-rdna 's" firth-gguf-rdna.f" run'
 
-.PHONY: all clean
+# Optional external serving checkout; no model weights are needed to build.
+FIRTH_LLM_DIR ?= $(HOME)/rdna/llm
+FIRTH_LLM_IMAGE ?= firth-llm
+
+firth-rdna-compute: firth-gguf-rdna firth-rdna-compute.f $(wildcard rdna/*.f)
+	./firth-gguf-rdna 's" firth-rdna-compute.f" run'
+
+firth-llm: firth-rdna-compute firth-llm.f $(wildcard $(FIRTH_LLM_DIR)/*.f) fuse/fuse3.f fuse/fuse_callbacks.f fuse/epoll_example.f
+	FIRTH_LLM_DIR="$(FIRTH_LLM_DIR)" FIRTH_LLM_IMAGE="$(FIRTH_LLM_IMAGE).next" ./firth-rdna-compute 's" firth-llm.f" run'
+	mv -f "$(FIRTH_LLM_IMAGE).next" "$(FIRTH_LLM_IMAGE)"
+
+firth-editor-llm: firth-llm firth-editor-llm.f firth-haiku-rdna.f firth-shady.f firth-editor.f \
+		$(wildcard haiku-rdna/*.f shady/*.f editor/*.f)
+	"$(abspath $(FIRTH_LLM_IMAGE))" 's" firth-editor-llm.f" run'
+	mv -f firth-editor-llm.next firth-editor-llm
+
+editor-llm-test: firth-editor-llm
+	./firth-editor-llm 's" tests/editor-llm.f" run'
+
+llm-test: firth-llm
+	$(MAKE) -C "$(FIRTH_LLM_DIR)" FIRTH_DIR="$(CURDIR)" test
+
+.PHONY: all clean llm-test firth-llm editor-llm-test
 clean:
 	rm -f firth-kernel firth firth-raylib firth-haiku firth-rdna \
 		firth-haiku-rdna firth-shady firth-host firth-curl firth-gguf \
-		firth-sqlite firth-fuse firth-gguf-rdna firth-editor firth-editor.next
+		firth-sqlite firth-fuse firth-gguf-rdna firth-rdna-compute firth-llm firth-llm.next firth-editor firth-editor.next \
+		firth-editor-llm firth-editor-llm.next

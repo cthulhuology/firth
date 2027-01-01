@@ -99,8 +99,13 @@ create stat-buf 144 allot
 
 32 cells allot
 
+\ Saved x87 registers and environment for each nested exception frame.
+>DATA @d constant catch-fp-off
+
+32 128 * allot
+
 \ Run xt. Return 0, or the nonzero code passed to throw.
-\ The stack under xt is restored when throw unwinds.
+\ Data, return, and floating stacks are restored when throw unwinds.
 def catch ( xt -- 0|code )
     r8 rax mov,
     rcx catch-sp-off #mov,
@@ -119,6 +124,9 @@ def catch ( xt -- 0|code )
     r11 rcx add,
     r11 r10 add,
     0 [r11] rbp mov,
+    r10 4 #shl, rcx catch-fp-off #mov,
+    r11 r13 mov, r11 rcx add, r11 r10 add,
+    0 [r11] fnsave, 0 [r11] frstor,
     r9 1 #add,
     0 [rdx] r9 mov,
     r8 r8 test,
@@ -193,6 +201,9 @@ def throw ( n -- )
     r11 rcx add,
     r11 r10 add,
     rsp 0 [r11] mov,
+    r10 4 #shl, rcx catch-fp-off #mov,
+    r11 r13 mov, r11 rcx add, r11 r10 add,
+    0 [r11] frstor,
     ret,
 
 \ Throw -2 with a message when the flag is true.
@@ -400,11 +411,14 @@ create local-kind 16 cells allot
 \ End a package marker. Visibility does not change.
 : end-package ( -- ) ; immediate
 
+\ Shared registry capacity for GPU, model, transport, and filesystem policies.
+128 constant defer-capacity
+
 \ Defer slots, as data offsets so a moved image still finds them.
-create defer-xts 32 cells allot
+create defer-xts defer-capacity cells allot
 
 \ Data offsets of the cells those words call through.
-create defer-offs 32 cells allot
+create defer-offs defer-capacity cells allot
 
 \ How many defer words exist.
 0 value defer-n
@@ -429,7 +443,7 @@ create defer-offs 32 cells allot
 
 \ Remember a defer word and the offset its body loads.
 : remember-defer ( xt off -- )
-    defer-n 32 >= if 2drop s" defer table is full" cli-fail then
+    defer-n defer-capacity >= if 2drop s" defer table is full" cli-fail then
     defer-offs defer-n cells + !x
     rebase-xt defer-xts defer-n cells + !x
     defer-n 1+ to defer-n ;
@@ -571,4 +585,10 @@ def runcb
 : ." ( "ccc<quote>" -- )
     ['] s" call-xt
     ['] type compile, drop ; immediate
+
+\ Exception frames contain live stack addresses and x87 register state.
+catch-sp-off >dfa cell volatile
+catch-rsp-off >dfa 32 cells volatile
+catch-rbp-off >dfa 32 cells volatile
+catch-fp-off >dfa 32 128 * volatile
 

@@ -244,7 +244,10 @@ public
 
 defer gpu-profile ['] ignore-profile is gpu-profile
 \ Ordered scopes drain before CPU access or retiring a staged resource.
-defer gpu-retire ['] drop is gpu-retire
+\ Ignore a retired slot before the real retirement policy is installed.
+: ignore-retire drop ;
+
+defer gpu-retire ['] ignore-retire is gpu-retire
 defer gpu-host-sync ['] noop is gpu-host-sync
 defer gpu-chain-join ['] noop is gpu-chain-join
 private
@@ -639,10 +642,9 @@ public
 \ Scopes may borrow an enclosing ordered scope. On failure discard all
 \ unsubmitted work; a completion timeout refuses abort and retains ownership.
 : gpu-chain-run ( i*x xt -- j*x )
-   {: xt | owner error :}
-   chain-active @ 0= to owner owner if gpu-chain-begin then
-   xt catch to error
-   error if gpu-chain-abort else owner if gpu-chain-end then then error throw ;
+   chain-active @ 0= >r r@ if gpu-chain-begin then
+   catch dup if gpu-chain-abort else r@ if gpu-chain-end then then
+   r> drop throw ;
 
 : gpu-launch
    context?
@@ -729,4 +731,54 @@ public
 \ Compatibility dispatch: one wave/workgroup and the same physical X/Y API.
 \ This explicitly restores 32 threads after a prior multi-wave launch.
 : gpu-dispatch ( physical-x physical-y -- ) 32 gpu-dispatch-group ;
+
+\ Never serialize ROCr handles, queue pointers, or live ownership records.
+error-string cell volatile
+gpu-agent cell volatile
+cpu-agent cell volatile
+arg-region cell volatile
+cb-agent cell volatile
+cb-region cell volatile
+info cell volatile
+initialized cell volatile
+queue cell volatile
+completion cell volatile
+executable cell volatile
+reader cell volatile
+symbol cell volatile
+kernel-object cell volatile
+output-buffer cell volatile
+arguments cell volatile
+output-bytes cell volatile
+item-count cell volatile
+packet cell volatile
+packet-index cell volatile
+deadline cell volatile
+in-flight cell volatile
+argument-bytes cell volatile
+kernel-args cell volatile
+kernel-y cell volatile
+grid-y cell volatile
+kernel-lds cell volatile
+workgroup-x cell volatile
+batch-buffer cell volatile
+batch-bindings cell volatile
+batch-stride cell volatile
+batch-count cell volatile
+batch-active cell volatile
+chain-active cell volatile
+next-buffer-id cell volatile
+active-executable cell volatile
+replacement cell volatile
+executable-hits cell volatile
+executable-loads cell volatile
+executable-evictions cell volatile
+retained cell volatile
+batch-packets batch-limit 64 * volatile
+batch-executables batch-limit cells volatile
+bindings 8192 cells volatile
+buffers buffer-limit /buffer * volatile
+executables executable-limit /executable * volatile
+
 end-package
+

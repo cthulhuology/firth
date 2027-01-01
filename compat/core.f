@@ -93,11 +93,11 @@ create pad 256 allot
 
 \ Append one byte to the data space.
 : c, ( c -- )
-    here c! 1 allot ;
+    here 1 allot c! ;
 
 \ Store a single-precision value and advance the data frontier.
 : sf, ( F: r -- )
-    here sf! 4 allot ;
+    here 4 allot sf! ;
 
 \ Byte size of a C float. Vector helpers use it as a stride.
 4 constant |sf|
@@ -220,12 +220,12 @@ variable holdp
         dup 8 + @ r@ = if
             dup 16 + @ source-origin + over 8 + @
             3 pick r@ compare 0= if
-                r> drop @ exit
+                r> drop nip @ exit
             then
         then
         24 -
     repeat
-    drop r> drop 0 ;
+    2drop r> drop 0 ;
 
 \ Execution token relative to the image being compiled.
 \ A rebuild's dictionary tokens still name the parent copy.

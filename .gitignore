@@ -16,3 +16,9 @@ firth-fuse
 firth-gguf-rdna
 firth-editor
 firth-editor.next
+
+firth-rdna-compute
+firth-llm
+firth-editor-llm
+firth-editor-llm.next
+firth-llm.next

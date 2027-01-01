@@ -1397,3 +1397,76 @@ With a display and the system font available, run
 window forking, parent window restoration, private application data, retained
 editor text, and all eight floating registers. This optional test closes its
 windows automatically.
+
+## Optional native compute and LLM serving
+
+`make firth-rdna-compute` extends the GGUF/RDNA bridge with typed tensors,
+quantized products, attention/KV, recurrent state, routing, MoE, LoRA and
+prepared/static execution. Its reusable sources are under `rdna/`. It loads
+no model and initializes no GPU during compilation.
+
+`make firth-llm` adds the external serving checkout, selected by
+`FIRTH_LLM_DIR` (default `$HOME/rdna/llm`). `FIRTH_LLM_IMAGE` selects the output
+filename. `firth-llm.f` resolves this path at build time; canonical retained
+source does not embed the checkout path. The external checkout owns tokenizer,
+Llama/Mistral/Qwen graph policy, prefill, sessions, descriptor/socket transport,
+control namespace and FUSE host code. Its README documents ordinary Firth
+frontend words and the reusable library contracts. These targets are optional
+and do not add an external checkout requirement to `make all`.
+
+Native compatibility reserves byte/float literal storage before writing it,
+so `allot` does not erase initialized literals during a source rebuild.
+`name>xt` consumes both source operands on success and failure. Deferred policy
+registration has 128 slots. `catch` retains the complete x87 state per frame
+and restores it on `throw`, while successful calls retain their floating
+results. Nested ordered GPU scopes retain their ownership on the return stack.
+ROCr queues, handles and allocation registries are volatile, as are the new
+compute/model/transport ownership tables; saved images reopen fresh resources.
+
+`tests/image.f` includes native compute generation and compatibility checks
+without a GPU or the external LLM checkout. The external Forth test runner
+exercises CPU controls/transport, GPU numerical references and optional local
+Llama model tests, including saving and reopening a loaded model. Full LLM
+images also pass byte-identical rebuild and shifted-mapping checks.
+
+The optional combined image includes the editor, graphics infrastructure and all
+LLM sources in one navigable runtime:
+
+```sh
+make firth-editor-llm
+./firth-editor-llm editor
+```
+
+Its REPL supports `llama3.2 s" Hello!" chat type cr`, with
+`mistral7b` and `qwen38` selecting the other supported model profiles.
+Selection is lazy: the first `chat` opens the selected checkpoint; later turns
+retain its conversation. `chat-reset` starts a new conversation and
+`chat-close` releases owned resources. The returned string is borrowed until
+the next chat/reset/close. The LLM README documents checkpoint paths, settings,
+explicit session binding and completion reasons. Model code and data are
+available to the existing source browser, graph and watches; this target adds
+no specialized LLM visualization. No GPU or model is opened when building or
+starting the image. Its `bye` closes the editor and exits the entire process,
+including native library worker threads.
+
+`make editor-llm-test` checks retained LLM source, graph/data navigation,
+model selectors and API availability without opening a window or GPU. On a
+host with a working display and local Llama checkpoint,
+`./firth-editor-llm 's" tests/editor-llm-window.f" run'` opens a window,
+queues a real chat through the REPL, checks its reply and closes automatically.
+The image oracle also tests worker-safe exit using a native thread fixture.
+
+The combined editor wraps `chat` with a temporary safe-boundary service. It
+refreshes the workspace and token progress at most about 30 times per second;
+Escape, F6 or a window-close request cancels generation at the next service
+boundary. It does not execute other REPL/editor commands inside inference. The
+user `chat-service` callback is chained and restored on success or exceptions,
+and the entire x87 stack is preserved around drawing. Timer-driven inspection
+is suspended during this explicit service and its prior flag is restored.
+Initial model loading remains synchronous and displays a preparation status;
+window service begins when the session reaches its first inference boundary.
+After cancellation, use `chat-reset` before another turn. The reply still
+returns as a borrowed string and prints only when the caller uses `type`.
+`tests/editor-chat.f` checks refresh, cancellation, callback/timer cleanup and
+all eight floating registers using deterministic window/session fixtures in
+the full image oracle.
